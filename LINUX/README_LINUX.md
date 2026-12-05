@@ -10,10 +10,16 @@ The detector, Update 30 NPC logic, safety watchdog, calibration workflow, and
 all four GUI pages are shared with the Windows build; Linux replaces only the
 window, focus, input, runtime-profile, and F8-overlay layers.
 
-## Shared core in 1.8.2.1
+## Shared core in 1.8.3
 
 Both Linux launchers use the same core and version as Windows. Release
-1.8.2.1 includes the reel-width and bait-restock corrections below.
+1.8.3 adds separate New/Legacy calibration profiles, Legacy NPC navigation,
+and Legacy catch-card detection with its own reference images. Calibrate
+both complete Species and Weight lines for Legacy; its optional catch-card
+sample targets blue panel backing. New mode retains its yellow-header check.
+Existing configs remain compatible. Live Sober validation is still pending.
+
+The earlier 1.8.2.1 reel-width and bait-restock corrections remain included below.
 
 The issue #53 correction measures the full reel width while its empty progress
 section is still dim, instead of locking onto the bright filled section. It
@@ -110,6 +116,23 @@ The copied pictures are only examples. Replace them with Sober-specific
 screenshots whenever the Android layout differs; doing so does not affect
 Windows. Calibration positions, detector regions, color samples, templates,
 and saved setup values are isolated in the Linux profile for the same reason.
+
+The shared GUI offers **New** and **Legacy** Fisherman layouts, with pictures
+on the first calibration visit. New has icons beside choices; Legacy uses centered
+text without icons. Use **Change layout** in calibration or the layout button in
+the idle Run Console. Close calibration before F2.
+
+Both calibrations live in Linux's config. Each keeps separate regions, click
+points, color samples, and an optional template. Legacy copies fishing calibration
+once; check its NPC and Craft controls. The templates are
+`LINUX/fish_template.png` for New and `LINUX/fish_template_legacy.png` for Legacy.
+A custom config keeps templates beside that file. Rod, bait, selling, and
+cooldown choices apply to both.
+
+**Check menu on screenshot** marks detected choices without sending game input.
+Expect four main choices, three in Shop, and two on bait/confirmation pages.
+Include the full column and outer edges, including Legacy's empty slots.
+The NPC push still applies. Live Legacy fishing on Sober remains unverified.
 
 Calibration includes **Zoom screenshot** and **Zoom reference** inspectors.
 Scroll over the image to zoom; drag to pan; use Fit, 1:1, or Escape.

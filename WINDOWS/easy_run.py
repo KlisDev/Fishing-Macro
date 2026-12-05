@@ -25,7 +25,9 @@ import threading
 import time
 import tkinter as tk
 from dataclasses import replace
+from copy import deepcopy
 from pathlib import Path
+from tkinter import messagebox
 
 ROOT = Path(__file__).resolve().parent
 # The Linux launcher supplies its own asset root before importing this shared
@@ -86,7 +88,7 @@ try:
 except ImportError:                                # noqa: BLE001
     Image = None
 
-from bloxfish.config import Config, COOLDOWNS, VERSION  # noqa: E402
+from bloxfish.config import Config, COOLDOWNS, FISHERMAN_LAYOUTS, VERSION  # noqa: E402
 from bloxfish.engine import FishingEngine          # noqa: E402
 from bloxfish import vision                        # noqa: E402
 from bloxfish.routes import buying_enabled, npc_route_enabled  # noqa: E402
@@ -833,6 +835,19 @@ CALIB_IMAGE_ALIASES = {
     "dialogue": "popup",
 }
 
+LEGACY_NPC_REFERENCES = {
+    "popup": "popup",
+    "dialogue": "popup",
+    "menu": "menu",
+    "learn": "learn_position",
+    "learn_click": "learn_position",
+    "craft_btn": "craft_btn",
+    "craft_plus": "craft_plus",
+    "craft_button": "craft_btn",
+    "craft_close": "craft_close",
+    "craft": "craft_btn",
+}
+
 GHOST = "#5b6169"
 
 
@@ -971,6 +986,41 @@ def _calib_image(key: str, width: int = 230, height: int = 180):
         return None
 
 
+class LayoutChooser(ctk.CTkToplevel):
+    def __init__(self, master, cfg, select):
+        super().__init__(master)
+        self.title("Fisherman dialogue")
+        self.configure(fg_color=APP_BG)
+        self.transient(master)
+        self.resizable(False, False)
+        ctk.CTkLabel(self, text="Which menu does your Fisherman show?", anchor="w",
+                     text_color=TEXT, font=ctk.CTkFont(size=20, weight="bold")).pack(
+                         fill="x", padx=22, pady=(18, 4))
+        ctk.CTkLabel(self, text="Talk to the Fisherman and compare the choices. Each layout keeps its own calibration.",
+                     text_color=MUTED, wraplength=460, justify="left", anchor="w").pack(fill="x", padx=22)
+        cards = ctk.CTkFrame(self, fg_color="transparent")
+        cards.pack(fill="x", padx=16, pady=14)
+        for column, (key, name) in enumerate(FISHERMAN_LAYOUTS.items()):
+            active = cfg.layout_chosen and key == cfg.ui_layout
+            card = ctk.CTkFrame(cards, fg_color=BG_CARD, border_width=1,
+                                border_color=ACCENT if active else BORDER, corner_radius=14)
+            cards.grid_columnconfigure(column, weight=1, uniform="layout")
+            card.grid(row=0, column=column, sticky="nsew", padx=5)
+            thumb = _calib_image(f"layout_{key}", 340, 150)
+            ctk.CTkLabel(card, image=thumb, text="", width=340, height=150).pack(padx=10, pady=(10, 2))
+            ctk.CTkLabel(card, text="Icons beside the choices" if key == "new" else "Centered text, no icons",
+                         text_color=TEXT).pack(padx=8, pady=4)
+            ctk.CTkButton(card, text=f"{name} (selected)" if active else f"Use {name}",
+                          fg_color=BG_CARD_RAISED, hover_color="#244767", text_color=TEXT,
+                          command=lambda k=key: select(k)).pack(fill="x", padx=12, pady=(3, 12))
+        ctk.CTkButton(self, text="Cancel", width=88, fg_color="transparent", border_width=1,
+                      border_color=BORDER, text_color=TEXT, command=self.destroy).pack(
+                          anchor="e", padx=22, pady=(0, 14))
+        self.bind("<Escape>", lambda _event: self.destroy())
+        self.grab_set()
+        self.lift()
+
+
 class Calibrator(ctk.CTkToplevel):
     """Line the bot's boxes and click points up with your own game UI.
 
@@ -984,8 +1034,11 @@ class Calibrator(ctk.CTkToplevel):
 
     def __init__(self, master, cfg: Config) -> None:
         super().__init__(master)
-        self.title("Calibrate")
+        self.title(f"Calibrate | {FISHERMAN_LAYOUTS[cfg.ui_layout]} Fisherman")
         self.cfg = cfg
+        self._saved_values = cfg.calibration_values()
+        self._template_edited = False
+        self.protocol("WM_DELETE_WINDOW", self.request_close)
         screen_width = int(self._reverse_window_scaling(self.winfo_screenwidth()))
         screen_height = int(self._reverse_window_scaling(self.winfo_screenheight()))
         self.geometry(f"{max(900, min(1440, screen_width - 60))}x"
@@ -1044,9 +1097,13 @@ class Calibrator(ctk.CTkToplevel):
         words.pack(side="left", padx=11)
         ctk.CTkLabel(words, text="Calibration workspace", text_color=TEXT,
                      anchor="w", font=ctk.CTkFont(size=18, weight="bold")).pack(anchor="w")
-        ctk.CTkLabel(words, text="Place regions and click points on a fresh Roblox screenshot.",
+        ctk.CTkLabel(words, text=f"{FISHERMAN_LAYOUTS[cfg.ui_layout]} Fisherman dialogue",
                      text_color=MUTED, anchor="w",
                      font=ctk.CTkFont(size=11)).pack(anchor="w")
+        if callable(getattr(master, "_choose_layout", None)):
+            ctk.CTkButton(brand, text="Change layout", width=105, height=29,
+                          fg_color=BG_CARD_RAISED, text_color=TEXT,
+                          command=master._choose_layout).pack(side="left", padx=6)
         progress_area = ctk.CTkFrame(head, fg_color="transparent")
         progress_area.pack(side="right", padx=18, pady=13)
         self.progress_text = ctk.CTkLabel(progress_area, text="0 / 12 core tools reviewed",
@@ -1095,6 +1152,10 @@ class Calibrator(ctk.CTkToplevel):
                          font=ctk.CTkFont(size=11, weight="bold"),
                          text_color=color).pack(side="left")
             for key, kind, _h, _f, label, _d, _i in entries:
+                if cfg.ui_layout == "legacy" and key == "popup":
+                    label = "Catch-card text area (Species + Weight)"
+                if cfg.ui_layout == "legacy" and key in ("menu_item1", "menu_item2", "menu_item3", "menu_last"):
+                    continue  # Legacy only clicks visibly occupied slots.
                 mark = "REGION" if kind == "box" else "CLICK"
                 row = ctk.CTkButton(
                     left, text=f"{mark}   {label}", anchor="w", height=38,
@@ -1114,6 +1175,8 @@ class Calibrator(ctk.CTkToplevel):
                      font=ctk.CTkFont(size=11, weight="bold"),
                      text_color=COLOR_ACCENT).pack(side="left")
         for key, label, _desc in COLOR_ITEMS:
+            if cfg.ui_layout == "legacy" and key == "dialogue":
+                label = "Catch-card panel (blue)"
             row = ctk.CTkButton(
                 left, text=f"SAMPLE   {label}", anchor="w", height=38,
                 corner_radius=10, fg_color="transparent", hover_color="#3c2345",
@@ -1192,6 +1255,11 @@ class Calibrator(ctk.CTkToplevel):
             fg_color=BG_CARD_RAISED, hover_color="#203858", text_color=TEXT,
             state="disabled", command=self._inspect_reference)
         self.zoom_ref_btn.pack(side="left")
+        self.check_menu_btn = ctk.CTkButton(
+            inspect_bar, text="Check menu on screenshot", width=152, height=28,
+            fg_color=BG_CARD_RAISED, hover_color="#203858", text_color=TEXT,
+            command=self.check_menu)
+        self.check_menu_btn.pack(side="left", padx=(8, 0))
         # CTkCanvas is an internal renderer, not a public editing canvas.
         # In released CTk 5.2.2 its coords() discards the return value, breaking
         # hover, dragging, and saving. Native Canvas preserves pixel geometry
@@ -1433,17 +1501,50 @@ class Calibrator(ctk.CTkToplevel):
     def _guide_for(self, key: str, kind: str, label: str, desc: str,
                    image_key: str, color: str, advanced: bool = False) -> None:
         """Populate the readable guide panel; no stored calibration is touched."""
+        legacy = self.cfg.ui_layout == "legacy"
+        if legacy and key == "popup":
+            label = "Catch-card text area (Species + Weight)"
+        elif legacy and key == "dialogue":
+            label = "Catch-card panel (blue)"
         if advanced:
             do, avoid, check = COLOR_GUIDES.get(
                 key, ("Click the exact color the detector should recognise.",
                       "Avoid text, borders, and animated effects.",
                       "The swatch matches the intended game element."))
             purpose = f"Optional color sample: {label}. It supplements the built-in detector for this computer."
+            if legacy and key == "dialogue":
+                do = "Click a plain dark-blue patch behind the Species and Weight text on an actual catch card."
+                avoid = "Avoid white letters, the avatar, fish, and uncovered water. Legacy has no yellow catch-card header."
+                check = "The preview highlights panel backing. Detection still requires both white detail lines inside the catch-card area."
             mode = "OPTIONAL COLOR SAMPLE"
             extra = ("Click once on a plain, stable part of the target. The pink overlay shows the pixels that match. "
                      "Use Reset to return to the built-in color. This does not move any click point or region.")
         else:
             guide = CALIB_GUIDES.get(key, {})
+            if key == "popup" and legacy:
+                guide = {
+                    "purpose": "Detect the Legacy blue catch card before the macro continues fishing or opens the NPC menu.",
+                    "do": "Capture the card after a catch. Frame both complete white lines, Species and Weight, with a small margin of blue panel on every side.",
+                    "avoid": "Do not include the player name above the panel, NPC choices, or broad areas of water. Do not cut off either text line.",
+                    "check": "Both detail lines fit at once. The detector checks their alignment and blue backing; it does not read the fish name or weight.",
+                }
+            elif key == "menu" and legacy:
+                image_key = "legacy/menu"
+                guide = {
+                    "purpose": "Read the centered choices on the Fisherman's Legacy menu.",
+                    "do": "Open the main dialogue and include all four buttons. Leave a small margin around their outside edges.",
+                    "avoid": "Keep the speech panel to the left outside the box. The empty middle slots on the bait page are normal.",
+                    "check": "Check menu on screenshot should mark all four main choices, three in Shop or two on the bait page.",
+                }
+            elif key in ("learn", "learn_click") and self.cfg.ui_layout == "legacy":
+                guide = {
+                    "purpose": "Locate the Learn action when a recipe note appears.",
+                    "do": ("Frame the entire Learn button in the first dialogue row, where Shop appears on the main menu."
+                           if key == "learn" else
+                           "Place the point at the center of Learn in the first dialogue row, where Shop normally appears."),
+                    "avoid": "The reference shows the first-row position. Wait for the actual Learn prompt to verify its bounds.",
+                    "check": "The actual Learn button fits inside the region and its click point sits inside the button.",
+                }
             purpose = guide.get("purpose", desc)
             do = guide.get("do", "Move the selected control onto the matching game element.")
             avoid = guide.get("avoid", "Do not include unrelated UI or game scenery.")
@@ -1467,7 +1568,9 @@ class Calibrator(ctk.CTkToplevel):
         self._guide_expanded = False
         self.guide_extra.grid_remove()
         self.help_btn.configure(text="Show detailed guide")
-        self._reference_key = image_key
+        self._reference_key = (f"legacy/{LEGACY_NPC_REFERENCES[key]}"
+                               if self.cfg.ui_layout == "legacy" and key in LEGACY_NPC_REFERENCES
+                               else image_key)
         self._refresh_reference()
 
     def _refresh_reference(self) -> None:
@@ -1485,7 +1588,11 @@ class Calibrator(ctk.CTkToplevel):
             except Exception:                         # noqa: BLE001
                 pass
             self.d_img.image = img
-            self.d_img_note.configure(text="Reference example: align to the named game element, not to the cursor shown in any image.")
+            note = ("Position reference: Learn occupies the first row used by Shop. "
+                    "This capture shows Shop; verify against the actual Learn prompt."
+                    if self._reference_key == "legacy/learn_position" else
+                    "Reference example: align to the named game element, not to the cursor shown in any image.")
+            self.d_img_note.configure(text=note)
 
     def _toggle_guide(self) -> None:
         self._guide_expanded = not self._guide_expanded
@@ -1526,7 +1633,7 @@ class Calibrator(ctk.CTkToplevel):
             return
         _key, _kind, holder, fields, *_ = spec
         target = getattr(self.cfg, holder)
-        defaults = getattr(Config(), holder)
+        defaults = getattr(Config.layout_defaults(self.cfg.ui_layout), holder)
         for field in fields:
             setattr(target, field, getattr(defaults, field))
         if self.sel == "zone_track":
@@ -1571,6 +1678,46 @@ class Calibrator(ctk.CTkToplevel):
         self.canvas.configure(cursor="fleur" if x0 - pad <= ev.x <= x1 + pad and y0 - pad <= ev.y <= y1 + pad else "crosshair")
 
     # -- read-only inspection ---------------------------------------------
+    def check_menu(self) -> None:
+        """Run exactly the runtime detector on original pixels, with no inputs or edits."""
+        from bloxfish.capture import Rect
+        from bloxfish.shop import ShopError, menu_rows_for_layout
+        self.canvas.delete("menu_check")
+        shot = getattr(self, "_shot", None)
+        if not self.found or shot is None or np is None:
+            self._set_interaction("Open the Fisherman dialogue in Roblox, then Re-shoot.", WARNING)
+            return
+        s = self.cfg.shop
+        crop = Rect(0, 0, *shot.size).sub(s.menu_left, s.menu_top, s.menu_right, s.menu_bottom)
+        if not (0 <= crop.left < crop.right <= shot.width and 0 <= crop.top < crop.bottom <= shot.height):
+            self._set_interaction("Move the NPC menu search area inside the screenshot.", WARNING)
+            return
+        try:
+            pixels = np.asarray(shot.crop((crop.left, crop.top, crop.right, crop.bottom)))[:, :, ::-1]
+            rows = menu_rows_for_layout(pixels, crop, self.cfg.ui_layout)
+        except ShopError as exc:
+            self._set_interaction(str(exc), WARNING)
+            return
+        for x, y in rows:
+            x, y = x * self.scale, y * self.scale
+            self.canvas.create_oval(x-6, y-6, x+6, y+6, outline=SUCCESS, width=3, tags="menu_check")
+        if rows:
+            self._set_interaction(f"{len(rows)} visible choices marked on this screenshot. The main Fisherman menu has four.", SUCCESS)
+        else:
+            self._set_interaction("No complete menu detected. Re-shoot an open menu and include all its button edges.", WARNING)
+
+    def can_leave(self) -> bool:
+        if self.cfg.calibration_values() == self._saved_values and not self._template_edited:
+            return True
+        answer = messagebox.askyesnocancel(
+            "Unsaved calibration", f"Save changes to your {FISHERMAN_LAYOUTS[self.cfg.ui_layout]} calibration?",
+            detail="Yes saves your edits. No discards them. Cancel keeps this editor open.", parent=self)
+        return self.save() if answer is True else answer is False
+
+    def request_close(self) -> None:
+        if self.can_leave():
+            self.destroy()
+
     def destroy(self) -> None:
         # Close transient viewers before tearing down their owner/widgets.
         self._close_inspector()
@@ -1751,6 +1898,8 @@ class Calibrator(ctk.CTkToplevel):
         for title, icon, color, entries in CALIB_GROUPS:
             for entry in entries:
                 key, kind, _holder, fields, label = entry[:5]
+                if key not in self.buttons:
+                    continue
                 active = key == self.sel
                 col = color if active else GHOST
                 if kind == "box":
@@ -1807,10 +1956,9 @@ class Calibrator(ctk.CTkToplevel):
         # where does the saved template match right now?
         if self.cfg.detection.fish_tpl_on and np is not None and self._shot:
             try:
-                from bloxfish.config import CONFIG_PATH
                 import cv2
-                p = CONFIG_PATH.parent / "fish_template.png"
-                tpl = cv2.imread(str(p)) if p.exists() else None
+                data = self.cfg.template_bytes()
+                tpl = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR) if data else None
                 if tpl is not None:
                     shot_bgr = np.asarray(self._shot)[:, :, ::-1]
                     m = vision.find_fish_template(shot_bgr, tpl,
@@ -1834,7 +1982,6 @@ class Calibrator(ctk.CTkToplevel):
             return
         try:
             import cv2
-            from bloxfish.config import CONFIG_PATH
             arr = np.asarray(self._shot)[:, :, ::-1]     # BGR
             h, w = arr.shape[:2]
             cx, cy = self._tpl_center
@@ -1844,10 +1991,14 @@ class Calibrator(ctk.CTkToplevel):
             crop = arr[y0:y1, x0:x1]
             if crop.size == 0:
                 return
-            cv2.imwrite(str(CONFIG_PATH.parent / "fish_template.png"), crop)
+            ok, encoded = cv2.imencode(".png", crop)
+            if not ok:
+                raise ValueError("Could not encode this crop.")
+            self.cfg.stage_template(encoded.tobytes())
             self.cfg.detection.fish_tpl_on = True
-        except Exception:                              # noqa: BLE001
-            pass
+            self._template_edited = True
+        except (ValueError, cv2.error) as exc:
+            self._set_interaction(f"Could not capture the fish template: {exc}", WARNING)
 
     # -- selection --------------------------------------------------------
     def select(self, key: str) -> None:
@@ -1997,7 +2148,10 @@ class Calibrator(ctk.CTkToplevel):
             return None
         try:
             rgb = np.asarray(self._shot).copy()          # RGB
-            mask = COLOR_MASK[self.pick](rgb[:, :, ::-1], self.cfg.colors)
+            mask_fn = (vision.legacy_catch_panel_mask
+                       if self.pick == "dialogue" and self.cfg.ui_layout == "legacy"
+                       else COLOR_MASK[self.pick])
+            mask = mask_fn(rgb[:, :, ::-1], self.cfg.colors)
             tint = np.array([236, 72, 249], np.uint8)    # COLOR_ACCENT in RGB
             rgb[mask] = (rgb[mask] // 2 + tint // 2)      # blend so shape shows
             prev = Image.fromarray(rgb)
@@ -2122,18 +2276,24 @@ class Calibrator(ctk.CTkToplevel):
                 self.canvas.coords(it["tick"], x - r - 7, y, x - r - 1, y)
             self._place_text(it.get("label"), x + r + 7, y)
 
-    def save(self) -> None:
+    def save(self) -> bool:
         if self.sel:
             self._commit(self.sel)
         try:
-            self.cfg.save()
+            save_draft = getattr(self.master_app, "_save_calibration", None)
+            if callable(save_draft):
+                save_draft(self.cfg)
+            else:
+                self.cfg.save()
         except Exception as exc:                       # noqa: BLE001
             # Read-only folder, a cloud-sync client holding the file open, no
             # permission in Program Files... silently swallowing this was the
             # difference between "saved" and "saved nowhere".
             self.hint.configure(text=f"✖  Could not write config.json: {exc}",
                                 text_color="#ef476f")
-            return
+            return False
+        self._saved_values = self.cfg.calibration_values()
+        self._template_edited = False
         count = sum(key in self._reviewed for key in self._core_keys)
         if count == len(self._core_keys):
             self._set_interaction("Calibration saved — all core tools were reviewed in this session.", SUCCESS)
@@ -2142,6 +2302,7 @@ class Calibrator(ctk.CTkToplevel):
                 f"Calibration saved — {count} of {len(self._core_keys)} core tools reviewed here. You can return anytime.",
                 SUCCESS)
         self.redraw()
+        return True
 
 
 # --------------------------------------------------------------------------
@@ -2729,15 +2890,66 @@ class App(ctk.CTk):
         advance()
 
     def _calibrate(self) -> None:
-        # One at a time. Two of these fight over withdrawing the main window
-        # for the screenshot, and each saves over the other's numbers.
-        win = getattr(self, "_calib", None)
-        if win is not None and win.winfo_exists():
-            win.deiconify()
-            win.lift()
-            win.focus_force()
+        if self._run_busy():
             return
-        self._calib = Calibrator(self, self.cfg)
+        for win in (getattr(self, "_layout_dialog", None), getattr(self, "_calib", None)):
+            if win is not None and win.winfo_exists():
+                win.deiconify()
+                win.lift()
+                return
+        if not self.cfg.layout_chosen:
+            self._choose_layout()
+            return
+        self._calib = Calibrator(self, deepcopy(self.cfg))
+
+    def _run_busy(self) -> bool:
+        return bool((self.engine and self.engine.running) or (self.worker and self.worker.is_alive()))
+
+    def _choose_layout(self) -> None:
+        if self._run_busy():
+            return
+        dialog = getattr(self, "_layout_dialog", None)
+        if dialog is not None and dialog.winfo_exists():
+            dialog.lift()
+            return
+        editor = getattr(self, "_calib", None)
+        owner = editor if editor is not None and editor.winfo_exists() else self
+        self._layout_dialog = LayoutChooser(owner, self.cfg, self._select_layout)
+
+    def _select_layout(self, layout: str) -> None:
+        self._layout_dialog.destroy()
+        if self._run_busy():
+            return
+        editor = getattr(self, "_calib", None)
+        editing = editor is not None and editor.winfo_exists()
+        if self.cfg.layout_chosen and self.cfg.ui_layout == layout:
+            self._calibrate()
+            return
+        if editing and not editor.can_leave():
+            return
+        draft = deepcopy(self.cfg)
+        try:
+            draft.select_layout(layout)
+            self._save_calibration(draft)
+        except (OSError, ValueError) as exc:
+            messagebox.showerror("Could not save layout", str(exc), parent=editor if editing else self)
+            return
+        if editing:
+            editor.destroy()
+        self._calibrate()
+
+    def _save_calibration(self, draft: Config) -> None:
+        if self._run_busy():
+            raise ValueError("Stop the current run before saving calibration.")
+        saved = deepcopy(self.cfg)
+        saved.copy_calibration_from(draft)
+        saved.save()
+        self.cfg.copy_calibration_from(saved)
+        draft.copy_calibration_from(saved)
+        if self.engine is not None:
+            self._refresh_before_start = True
+            self.layout_button.configure(text=f"Layout: {FISHERMAN_LAYOUTS[self.cfg.ui_layout]}")
+            self._log(f"[calibrate] {FISHERMAN_LAYOUTS[self.cfg.ui_layout]} profile saved for the next start.")
 
     def _open_preparation(self) -> None:
         """Open the checklist without applying or saving the setup form."""
@@ -3113,6 +3325,11 @@ class App(ctk.CTk):
         self.badge = ctk.CTkLabel(head, text="●  IDLE", text_color=MUTED,
                                   font=ctk.CTkFont(size=12, weight="bold"))
         self.badge.pack(side="right", padx=18)
+        self.layout_button = ctk.CTkButton(
+            head, text=f"Layout: {FISHERMAN_LAYOUTS[self.cfg.ui_layout]}", width=108,
+            fg_color=BG_CARD_RAISED, hover_color="#203858", text_color=TEXT,
+            command=self._choose_layout)
+        self.layout_button.pack(side="right")
 
         hotkeys = ctk.CTkFrame(shell, fg_color=BG_SOFT, corner_radius=14,
                                 border_width=1, border_color=BORDER)
@@ -3239,7 +3456,7 @@ class App(ctk.CTk):
                 # click-through X11 renderer before App is created.
                 path = DEBUG.arm(overlay_parent=self, show_overlay=True)
                 where = "hitboxes + log" if DEBUG.overlay_visible else "log"
-                self._log(f"[debug] ON ({where}) — writing {path}")
+                self._log(f"[debug] ON ({where}), {self.cfg.ui_layout} Fisherman layout | {path}")
         except Exception as exc:                       # noqa: BLE001
             self._log(f"[debug] could not toggle: {exc}")
 
@@ -3250,9 +3467,18 @@ class App(ctk.CTk):
         if eng.running or (self.worker and self.worker.is_alive()):
             self._stop()
             return
-        if self.worker and self.worker.is_alive():
-            self._log("[start] still starting — wait for the control-loop message")
-            return
+        for win in (getattr(self, "_layout_dialog", None), getattr(self, "_calib", None)):
+            if win is not None and win.winfo_exists():
+                self._log("[start] Close the calibration editor or layout chooser before starting.")
+                return
+        if getattr(self, "_refresh_before_start", False):
+            try:
+                eng.refresh_calibration()
+            except Exception as exc:
+                self._log(f"[start] Could not reload calibration: {exc}")
+                return
+            self._refresh_before_start = False
+        self.layout_button.configure(state="disabled")
         self.badge.configure(text="●  STARTING", text_color=WARNING)
         self.btn.configure(text="Pause  (F2)")
         self.stop_btn.configure(state="normal")
@@ -3275,6 +3501,7 @@ class App(ctk.CTk):
         except Exception as exc:                       # noqa: BLE001
             self._log(f"[start] worker stopped: {exc!r}")
         finally:
+            self.after(0, lambda: self.layout_button.configure(state="normal"))
             if self.engine.safety_stopped:
                 self.after(0, lambda: (
                     self.badge.configure(text="●  SAFETY STOPPED", text_color=DANGER),

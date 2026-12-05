@@ -1,5 +1,10 @@
 # Fishing Macro
 
+**Version 1.8.3:** choose New or Legacy in calibration. Each layout keeps its
+own saved regions, click points, color samples, and fish template. Legacy adds
+fixed-slot NPC navigation and blue catch-card detection. Existing New calibration
+is preserved. See [Legacy setup and validation limits](WINDOWS/docs/LEGACY_FISHERMAN.md).
+
 An auto-fisher for the Blox Fruits fishing minigame. It reads the screen, plays
 the reel minigame, buys bait when it runs low, and sells the catch — driven by
 what's on screen (colors and shapes), not fixed timings, so it adapts to

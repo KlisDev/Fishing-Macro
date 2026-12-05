@@ -226,7 +226,7 @@ class RunRecoveryTests(unittest.TestCase):
 
     def test_gui_returns_to_idle_and_next_start_launches_worker(self):
         engine = fake_engine()
-        app = NS(engine=engine, worker=None, badge=mock.Mock(), btn=mock.Mock(),
+        app = NS(engine=engine, worker=None, badge=mock.Mock(), btn=mock.Mock(), layout_button=mock.Mock(),
                  stop_btn=mock.Mock(), _log=mock.Mock(), _stop=mock.Mock(),
                  _show_started=mock.Mock(), after=lambda _delay, fn: fn())
         app._run = lambda: App._run(app)
@@ -235,9 +235,11 @@ class RunRecoveryTests(unittest.TestCase):
             App._run(app)
         self.assert_idle(engine)
         self.assertEqual(app.badge.configure.call_args.kwargs['text'], '●  IDLE')
+        app.layout_button.configure.assert_called_with(state='normal')
         with mock.patch('easy_run.threading.Thread') as worker:
             App._toggle(app)
             worker.return_value.start.assert_called_once()
+        app.layout_button.configure.assert_called_with(state='disabled')
         app._stop.assert_not_called()
 
 

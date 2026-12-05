@@ -13,6 +13,7 @@ import json
 import math
 import os
 import tempfile
+from copy import deepcopy
 from dataclasses import dataclass, field, asdict, is_dataclass
 from pathlib import Path
 
@@ -34,7 +35,9 @@ else:
 # afternoon is debugging a bug report from a build that already has the fix.
 # Patch iteration only. A confirmed, fully adapted Update 30/NPC release is
 # reserved for the next minor version.
-VERSION = "1.8.2.1"
+VERSION = "1.8.3"
+
+FISHERMAN_LAYOUTS = {"new": "New", "legacy": "Legacy"}
 
 
 @dataclass
@@ -156,9 +159,9 @@ class Colors:
     cap_fish_out_on: bool = False
     cap_fish_out_bgr: tuple = (142, 95, 24)
     cap_fish_out_tol: int = 40
-    # Update 30 uses a warm yellow header for the bottom catch card and the
-    # CRAFT action. These two opt-in samples handle displays whose UI yellow is
-    # shifted by post-processing or a different client build.
+    # Dialogue sampling is profile-specific: New uses its yellow catch-card
+    # header; Legacy uses the blue backing behind the two catch-detail lines.
+    # CRAFT uses yellow in both layouts. Samples supplement structural checks.
     cap_dialogue_on: bool = False
     cap_dialogue_bgr: tuple = (40, 205, 245)
     cap_dialogue_tol: int = 45
@@ -808,6 +811,82 @@ class Config:
         fields |= {"detection.zone_track_on"}
         return fields
 
+    @property
+    def ui_layout(self) -> str:
+        return getattr(self, "_layout", "new")
+
+    @property
+    def layout_chosen(self) -> bool:
+        return getattr(self, "_chosen", False)
+
+    @staticmethod
+    def calibration_fields() -> set[str]:
+        return {key for key in Config.user_fields()
+                if key.startswith(("shop.", "detection.", "colors.", "dialog."))
+                and key not in {"shop.npc", "shop.bait_per_purchase"}}
+
+    def calibration_values(self) -> dict:
+        values = {}
+        for path in sorted(self.calibration_fields()):
+            section, field_name = path.split(".")
+            values.setdefault(section, {})[field_name] = getattr(getattr(self, section), field_name)
+        return values
+
+    @classmethod
+    def layout_defaults(cls, layout: str) -> "Config":
+        cfg = cls()
+        if layout == "legacy":
+            # Include the outside edges of all four fixed buttons. At narrow
+            # aspect ratios the column is farther to the right of the NPC.
+            cfg.shop.menu_left, cfg.shop.menu_right = .65, .97
+            cfg.shop.menu_top, cfg.shop.menu_bottom = .43, .77
+        return cfg
+
+    def template_path(self, layout: str | None = None) -> Path:
+        name = "fish_template_legacy.png" if (layout or self.ui_layout) == "legacy" else "fish_template.png"
+        return getattr(self, "_config_path", CONFIG_PATH).parent / name
+
+    def template_bytes(self) -> bytes | None:
+        pending = getattr(self, "_pending_templates", {})
+        if self.ui_layout in pending:
+            return pending[self.ui_layout]
+        path = self.template_path()
+        return path.read_bytes() if path.is_file() else None
+
+    def stage_template(self, data: bytes) -> None:
+        self.__dict__.setdefault("_pending_templates", {})[self.ui_layout] = data
+
+    def select_layout(self, layout: str) -> None:
+        if layout not in FISHERMAN_LAYOUTS:
+            raise ValueError("Unknown Fisherman layout")
+        if layout != self.ui_layout:
+            profiles = self.__dict__.setdefault("_profiles", {})
+            profiles[self.ui_layout] = self.calibration_values()
+            defaults = self.layout_defaults(layout)
+            if layout in profiles:
+                _merge(defaults, profiles[layout], self.calibration_fields())
+            elif layout == "legacy":
+                fishing = {key for key in self.calibration_fields()
+                           if key.startswith(("detection.", "colors.")) and
+                           not key.startswith(("colors.cap_dialogue_", "colors.cap_craft_"))}
+                _merge(defaults, profiles["new"], fishing)
+                if defaults.detection.fish_tpl_on:
+                    template = self.template_bytes()
+                    if template:
+                        self.__dict__.setdefault("_pending_templates", {})[layout] = template
+                    else:
+                        defaults.detection.fish_tpl_on = False
+            _merge(self, defaults.calibration_values(), self.calibration_fields())
+            self._layout = layout
+        self._chosen = True
+
+    def copy_calibration_from(self, other: "Config") -> None:
+        """Apply a saved editor draft without rolling back independent setup choices."""
+        _merge(self, other.calibration_values(), self.calibration_fields())
+        self._layout, self._chosen = other.ui_layout, other.layout_chosen
+        self._profiles = deepcopy(getattr(other, "_profiles", {}))
+        self._pending_templates = dict(getattr(other, "_pending_templates", {}))
+
     @staticmethod
     def load(path: Path | str | None = None) -> "Config":
         """Defaults, overlaid with config.json if it is readable.
@@ -822,6 +901,7 @@ class Config:
         # resulting AttributeError, and silently returned defaults -- making
         # ``run.py --config other.json`` look accepted while ignoring the file.
         path = Path(path) if path is not None else CONFIG_PATH
+        cfg._config_path = path
         try:
             if not path.exists():
                 return cfg
@@ -832,6 +912,11 @@ class Config:
             if isinstance(data, dict):
                 # user_fields + any cooldown the user deliberately overrode.
                 _merge(cfg, data, Config.user_fields() | COOLDOWN_PATHS)
+                profiles = data.get("calibrations")
+                if isinstance(profiles, dict) and isinstance(profiles.get("legacy"), dict):
+                    cfg._profiles = {"legacy": profiles["legacy"]}
+                if data.get("ui_layout") in ("new", "legacy"):
+                    cfg.select_layout(data["ui_layout"])
         except Exception:                       # noqa: BLE001
             # Keep the broken file for the user to look at; carry on defaulted.
             pass
@@ -846,7 +931,7 @@ class Config:
         Only a value the user deliberately changed is persisted; Reset returns it
         to the default and it drops back out of the file on the next save.
         """
-        path = Path(path) if path is not None else CONFIG_PATH
+        path = Path(path) if path is not None else getattr(self, "_config_path", CONFIG_PATH)
         keep = Config.user_fields()
         defaults = asdict(Config())
         full = asdict(self)
@@ -864,6 +949,18 @@ class Config:
                         section[k] = v          # a changed cooldown override
                 if section:
                     out[key] = section
+        profiles = dict(getattr(self, "_profiles", {}))
+        profiles[self.ui_layout] = self.calibration_values()
+        # The flat fields always describe New, so old files and older readers
+        # retain their meaning. Only calibration belongs in the second profile.
+        for section, fields in profiles["new"].items():
+            out.setdefault(section, {}).update(fields)
+        if "legacy" in profiles:
+            legacy = self.layout_defaults("legacy")
+            _merge(legacy, profiles["legacy"], self.calibration_fields())
+            out["calibrations"] = {"legacy": legacy.calibration_values()}
+        if self.layout_chosen:
+            out["ui_layout"] = self.ui_layout
         # Write beside the destination and replace it only after the complete
         # JSON is safely on disk.  A killed process used to leave a truncated
         # config which load() then had to discard wholesale on the next run.
@@ -879,14 +976,40 @@ class Config:
                 fh.flush()
                 os.fsync(fh.fileno())
                 tmp = Path(fh.name)
-            tmp.replace(path)
+            restored = {}
+            try:
+                for layout, image in getattr(self, "_pending_templates", {}).items():
+                    target = path.parent / self.template_path(layout).name
+                    old = target.read_bytes() if target.exists() else None
+                    _replace_image(target, image)
+                    restored[target] = old
+                tmp.replace(path)
+            except OSError:
+                for target, old in restored.items():
+                    if old is None:
+                        target.unlink(missing_ok=True)
+                    else:
+                        _replace_image(target, old)
+                raise
             tmp = None
+            self._config_path = path
+            self._pending_templates = {}
         finally:
             if tmp is not None:
                 try:
                     tmp.unlink(missing_ok=True)
                 except OSError:
                     pass
+
+
+def _replace_image(path: Path, image: bytes) -> None:
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as fh:
+        tmp = Path(fh.name)
+    try:
+        tmp.write_bytes(image)
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def _merge(obj, data: dict, keep: set | None = None, prefix: str = "") -> None:

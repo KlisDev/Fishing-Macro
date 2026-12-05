@@ -1193,6 +1193,59 @@ def update30_dialogue_present(img: np.ndarray, c: Colors | None = None) -> bool:
     return False
 
 
+def legacy_catch_panel_mask(img: np.ndarray, c: Colors | None = None) -> np.ndarray:
+    """Legacy translucent blue backing, optionally widened by its own sample."""
+    b, g, r = _split(img)
+    panel = (b > r + 25) & (b < 210) & (g < 160) & (r < 140)
+    if c is not None and c.cap_dialogue_on:
+        panel |= _near(img, c.cap_dialogue_bgr, c.cap_dialogue_tol)
+    return panel
+
+
+def legacy_catch_card_present(img: np.ndarray, c: Colors | None = None) -> bool:
+    """Look for the two left-aligned catch-detail lines in the calibrated ROI.
+
+    This is a structural detector, not OCR. Blue water alone is insufficient:
+    two similarly sized white text lines must sit over blue panel backing.
+    Keep both Species and Weight inside the ROI, with a small margin.
+    """
+    h, w = img.shape[:2]
+    if h < 30 or w < 60:
+        return False
+    from .legacy_menu import find_legacy_menu
+    if find_legacy_menu(img) is not None:
+        return False
+    scale = min(1., 960 / w, 480 / h)
+    if scale < 1:
+        img = cv2.resize(img, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    h, w = img.shape[:2]
+    panel = legacy_catch_panel_mask(img, c)
+    white = cv2.inRange(img, (215, 215, 215), (255, 255, 255))
+    # Join letters and short word gaps without joining the two lines.
+    join = max(9, min(31, h // 12)) | 1
+    words = cv2.morphologyEx(white, cv2.MORPH_CLOSE, np.ones((3, join), np.uint8))
+    contours, _ = cv2.findContours(words, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    lines = []
+    for contour in contours:
+        x, y, width, height = cv2.boundingRect(contour)
+        if not (0 < x and 0 < y and x + width < w and y + height < h
+                and 8 <= height <= h * .4 and 4 * height <= width <= 24 * height):
+            continue
+        pad = max(2, height // 4)
+        backing = panel[max(0, y-pad):min(h, y+height+pad),
+                        max(0, x-pad):min(w, x+width+pad)]
+        if float(backing.mean()) >= .45:
+            lines.append((x, y, width, height))
+    lines.sort(key=lambda row: row[1])
+    for i, (x, y, width, height) in enumerate(lines):
+        for bx, by, bw, bh in lines[i+1:]:
+            if (abs(x - bx) <= max(3, .35 * min(height, bh))
+                    and .75 <= height / bh <= 1.33
+                    and 1.25 <= (by - y) / max(height, bh) <= 2.3):
+                return True
+    return False
+
+
 def dialogue_overlay_frac(img: np.ndarray) -> float:
     """How much of `img` is a dialogue panel (0..1).
 

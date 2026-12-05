@@ -53,17 +53,22 @@ import time
 from collections.abc import Callable
 
 from .capture import Rect
+from .legacy_menu import IncompleteLegacyMenu, find_legacy_menu
 from .routes import npc_route_enabled
 from .debug import DEBUG
 from .inputs import SC_LSHIFT, SC_S, digit_scan
 from .vision import (
     craft_window_open, learn_button_present,
-    find_falling_menu_buttons, update30_dialogue_present,
+    find_falling_menu_buttons, update30_dialogue_present, legacy_catch_card_present,
 )
 
 
 class ShopError(RuntimeError):
     pass
+
+
+class MenuLayoutMismatch(ShopError):
+    """The screenshot positively matches the other Fisherman layout."""
 
 
 # Keep this as data rather than relying on "top" and "second" comments at
@@ -126,12 +131,7 @@ def _craft_roi(engine) -> Rect:
 
 
 def menu_items(engine) -> int:
-    """Count current action rows, never scenery from the old grey-band scan.
-
-    Optional catch-header color sampling is not a UI-version selector. The
-    shipped game uses Update 30 with or without that sample, and a closed menu
-    must not become a phantom page just because the sample is disabled.
-    """
+    """Count visible action rows using the explicitly selected layout."""
     return len(_falling_menu_buttons(engine))
 
 
@@ -167,6 +167,28 @@ def _coherent_menu_stack(buttons: list[tuple[int, int]], roi: Rect) -> list[tupl
     return ordered
 
 
+def menu_rows_for_layout(image, roi: Rect, layout: str) -> list[tuple[int, int]]:
+    """Read one original screenshot crop. Return desktop points without sending input."""
+    try:
+        legacy = find_legacy_menu(image, strict=layout == "legacy")
+    except IncompleteLegacyMenu as exc:
+        raise ShopError(str(exc)) from exc
+    if legacy is not None:
+        if layout != "legacy":
+            raise MenuLayoutMismatch("These centered text buttons match Legacy. "
+                                     "Choose Legacy in Calibrate and check the menu screenshot.")
+        return [(roi.left + x, roi.top + y) for x, y in legacy.points]
+    rows = [(roi.left + round(button.x), roi.top + round(button.y))
+            for button in find_falling_menu_buttons(image)]
+    rows = _coherent_menu_stack(rows, roi) if interaction_safety_guard() else rows
+    if layout == "legacy" and rows:
+        if len(rows) == MENU_PAGE_ROWS["root"]:
+            raise MenuLayoutMismatch("This stack matches the New menu. "
+                                     "Check the selected Fisherman layout in Calibrate.")
+        raise ShopError("Unrecognized menu rows. Include the entire Fisherman menu and its edges.")
+    return rows
+
+
 def _falling_menu_buttons(engine, *, strict: bool = False):
     """Find the live stack inside its calibrated full-page envelope.
 
@@ -177,15 +199,14 @@ def _falling_menu_buttons(engine, *, strict: bool = False):
     """
     try:
         roi = _menu_roi(engine)
-        found = find_falling_menu_buttons(engine.screen.grab(roi))
-        buttons = [(roi.left + int(round(button.x)),
-                    roi.top + int(round(button.y)))
-                   for button in found]
-        # Windows and Sober both use a physical, calibrated screen-space menu.
-        # Apply the same false-positive filter before either platform decides
-        # that a dialogue is open or clicks a named action.
-        return (_coherent_menu_stack(buttons, roi)
-                if interaction_safety_guard() else buttons)
+        return menu_rows_for_layout(engine.screen.grab(roi), roi, engine.cfg.ui_layout)
+    except MenuLayoutMismatch as exc:
+        if engine._alive():
+            engine.log(f"[shop] {exc}")
+            engine.stop()
+        if strict:
+            raise
+        return []
     except Exception:
         if strict:
             raise
@@ -214,7 +235,10 @@ def click_menu_item(engine, index: int, name: str = "menu button") -> None:
     # A page proof is valid only until this click can change the menu. Clear it
     # here, then let the destination page establish one new proof.
     _clear_menu_page_witness(engine)
-    buttons = _falling_menu_buttons(engine)
+    try:
+        buttons = _falling_menu_buttons(engine, strict=True)
+    except ShopError:
+        return
     if buttons:
         chosen = index if index >= 0 else len(buttons) + index
         if 0 <= chosen < len(buttons):
@@ -223,6 +247,8 @@ def click_menu_item(engine, index: int, name: str = "menu button") -> None:
             engine.mouse.click_at(x, y)
             return
 
+    if engine.cfg.ui_layout == "legacy":
+        return
     cfg = engine.cfg.shop
     if index == 0:
         frac = cfg.menu_item1
@@ -253,6 +279,8 @@ def click_menu_action(engine, page: str, action: str) -> bool:
         raise ShopError(f"unknown menu action {page}.{action}") from exc
     prior = getattr(engine, "_menu_page_witness", None)
     if prior is None:
+        if engine.cfg.ui_layout == "legacy":
+            return False
         # Preserve the low-level calibrated action API. Production routes
         # obtain a settled page witness before entering this function.
         click_menu_item(engine, index, f"{page}.{action}")
@@ -260,7 +288,7 @@ def click_menu_action(engine, page: str, action: str) -> bool:
     signature = _menu_page_signature(engine)
     if (prior[0] != page or signature is None
             or len(signature) != MENU_PAGE_ROWS[page]
-            or not _same_menu_page_signature(signature, prior[1])):
+            or not _same_menu_page_signature(signature, prior[1], engine.cfg.ui_layout)):
         _clear_menu_page_witness(engine)
         DEBUG.event("menu", "changed before click; skipped", page=page, action=action)
         return False
@@ -475,6 +503,15 @@ def _learn_roi(engine) -> Rect:
 
 
 def popup_up(engine) -> bool:
+    if engine.cfg.ui_layout == "legacy":
+        # The Legacy card has no yellow title. Use only its calibrated text
+        # area; do not revive the old panel-coverage test that matched water.
+        if not legacy_catch_card_present(engine.screen.grab(_dialog_roi(engine)),
+                                          engine.cfg.colors):
+            return False
+        # A cropped pair of Shop choices can resemble catch details. The
+        # separately calibrated full menu proves that these are NPC actions.
+        return find_legacy_menu(engine.screen.grab(_menu_roi(engine))) is None
     # Update 30 moved the catch card to the bottom and changed its panel from
     # the old blue centre block to a yellow-header card. Check the complete game
     # frame. Optional color sampling supplements this detector; it never
@@ -606,7 +643,7 @@ def _clear_menu_page_witness(engine) -> None:
         pass
 
 
-def _same_menu_page_signature(first: tuple, second: tuple) -> bool:
+def _same_menu_page_signature(first: tuple, second: tuple, layout: str = "new") -> bool:
     """Allow small label-centre jitter while preserving the page/row proof.
 
     Moving water behind translucent buttons and a pointer over a label shift
@@ -621,7 +658,13 @@ def _same_menu_page_signature(first: tuple, second: tuple) -> bool:
     if (not first or not second or first[0] == "legacy"
             or second[0] == "legacy" or len(first) != len(second)):
         return False
-    return all(abs(a[0] - b[0]) <= 8 and abs(a[1] - b[1]) <= 3
+    # A pointer over centered Legacy text shifts the measured centre by four
+    # pixels at 1080p. Its first and final button are always three slots apart.
+    y_tolerance = 3
+    if layout == "legacy" and len(first) >= 2:
+        pitch = (first[-1][1] - first[0][1]) / 3
+        y_tolerance = max(3, min(8, round(.11 * pitch)))
+    return all(abs(a[0] - b[0]) <= 8 and abs(a[1] - b[1]) <= y_tolerance
                for a, b in zip(first, second))
 
 
@@ -652,7 +695,7 @@ def wait_for_menu_page(engine, page: str, timeout: float, *,
     if prior is not None and prior[0] == page:
         signature = _menu_page_signature(engine)
         count = len(signature) if signature is not None else -1
-        if _same_menu_page_signature(signature, prior[1]) and count == expected:
+        if _same_menu_page_signature(signature, prior[1], engine.cfg.ui_layout) and count == expected:
             return True
         _clear_menu_page_witness(engine)
     stable_since: float | None = None
@@ -675,7 +718,7 @@ def wait_for_menu_page(engine, page: str, timeout: float, *,
         if count == expected:
             now = time.perf_counter()
             if (stable_signature is None or
-                    not _same_menu_page_signature(signature, stable_signature)):
+                    not _same_menu_page_signature(signature, stable_signature, engine.cfg.ui_layout)):
                 stable_signature = signature
                 stable_since = now
             elif stable_since is not None and now - stable_since >= settle:
@@ -717,10 +760,18 @@ def open_npc_dialogue(engine) -> bool:
     # On every supported runtime, a visible menu is a hard no-movement
     # boundary: prove its root page and reuse it, or fail safely without an
     # Interact click or an S tap.
-    if interaction_safety_guard() and in_dialogue(engine):
-        set_shift_lock(engine, False)
+    visible = False
+    if interaction_safety_guard():
+        if engine.cfg.ui_layout == "legacy":
+            # A partly visible page also blocks Interact and movement.
+            signature = _menu_page_signature(engine)
+            visible = signature != ()
+        else:
+            visible = in_dialogue(engine)
+    if visible and engine._alive():
         log("[shop] dialogue already visible — no Interact click or S movement")
         if wait_for_menu_page(engine, "root", cfg.root_menu_timeout):
+            set_shift_lock(engine, False)
             engine._at_npc = True
             engine._npc_repositioned = True
             return True
@@ -728,6 +779,8 @@ def open_npc_dialogue(engine) -> bool:
             "not moving; check the NPC menu search area")
         return False
 
+    if not engine._alive():
+        return False
     set_rod(engine, False)
 
     cx, cy = _abs(win, cfg.center)
@@ -738,6 +791,8 @@ def open_npc_dialogue(engine) -> bool:
         set_shift_lock(engine, False)
         m.move_to(cx, cy)
         engine._sleep(0.25)
+        if not engine._alive():
+            return False, False
         _clear_menu_page_witness(engine)
         m.click_at(cx, cy)                   # Interact
         # The root page is four rows. Waiting for all four prevents a half-drawn
@@ -770,6 +825,8 @@ def open_npc_dialogue(engine) -> bool:
 
     engine._at_npc = False
     for probe in range(1, max(0, cfg.max_approach_attempts) + 1):
+        if not engine._alive():
+            return False
         log(f"[shop] no dialogue — S range probe {probe}/"
             f"{max(0, cfg.max_approach_attempts)}")
         kb.tap(SC_S, cfg.walk_back_tap)
@@ -1032,13 +1089,31 @@ def leave_dialogue(engine, tries: int = 3) -> bool:
 
     prior = getattr(engine, "_menu_page_witness", None)
     if not root_ready() and not (prior is not None and prior[0] == "root"):
-        if not wait_for_menu_page(engine, "bait", cfg.root_menu_timeout):
-            return False
-        if click_menu_action(engine, "bait", "back") is False:
-            return False
-        # Never use "no rows right now" as the success condition here. Back
-        # creates exactly that transient and was the reason Nevermind got lost.
-        if not wait_for_menu_page(engine, "root", cfg.root_menu_timeout):
+        if engine.cfg.ui_layout == "legacy":
+            signature = _menu_page_signature(engine)
+            if signature is None:
+                return False
+            if len(signature) == MENU_PAGE_ROWS["shop"]:
+                return _click_menu_action_until(
+                    engine, "shop", "nevermind", tries=tries, wait=cfg.nevermind_retry,
+                    done=lambda: _wait_dialogue_closed(engine, cfg.nevermind_retry))
+            # Bait and sale confirmation share slots 1 and 4. Both bottom
+            # actions are safe. Bait's Back returns to root, while the sale's
+            # Nevermind may dismiss the dialogue. Never click the top to exit.
+            for _ in range(max(1, tries)):
+                if not wait_for_menu_page(engine, "bait", cfg.root_menu_timeout):
+                    return False
+                if not click_menu_action(engine, "bait", "back"):
+                    continue
+                if wait_for_menu_page(engine, "root", cfg.root_menu_timeout):
+                    break
+                if _wait_dialogue_closed(engine, cfg.nevermind_retry):
+                    return True
+            else:
+                return False
+        elif not _click_menu_action_until(
+                engine, "bait", "back", done=root_ready, tries=tries,
+                wait=cfg.root_menu_timeout, next_page="root"):
             return False
 
     engine._sleep(cfg.root_menu_settle)
