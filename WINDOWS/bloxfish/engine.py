@@ -92,26 +92,13 @@ class FishingEngine:
         self._end_timer = _timer_resolution()
         self._run_lock = threading.Lock()
 
-        self.window, found = find_game_window(cfg.window_title, self.screen)
-        d = cfg.detection
-        self.bar_search = self.window.sub(d.bar_search_left, d.bar_search_top,
-                                          d.bar_search_right, d.bar_search_bottom)
-        # Optional tighter "zone track" region for reading the bar (see
-        # Detection.zone_track_on). Always built; used only when enabled. The
-        # wide bar_search stays the presence check either way.
-        self.zone_track = self.window.sub(d.zone_track_left, d.zone_track_top,
-                                          d.zone_track_right, d.zone_track_bottom)
-        self.bite_roi = self.window.sub(d.bite_left, d.bite_top, d.bite_right, d.bite_bottom)
-        self.meter_roi = self.window.sub(d.meter_left, d.meter_top,
-                                         d.meter_right, d.meter_bottom)
-        self.meter_thr = max(30.0, d.meter_min_score_frac * self.window.height)
+        found = self.refresh_calibration()
         # Bait is tracked in software, not read off screen: the user enters the
         # starting amount before F2 and it drops by one per catch. None = the
         # user didn't provide a count, so we simply don't track it.
         self.bait_count: int | None = None
         self.controller = ReelController(cfg.physics, cfg.control, cfg.timing)
         self._zone_w_ref: float | None = None
-        self._fish_tpl = self._load_fish_template()   # color-independent fallback
         # Session state. `run()` re-anchors these at the start of every session;
         # they are defaulted here so the engine is a valid object before then —
         # the GUI builds one to show settings, and the shop helpers read them.
@@ -135,6 +122,7 @@ class FishingEngine:
             cfg.rod_slot = "1"
 
         self.log(f"=== Fishing Macro v{VERSION} ===")
+        self.log(f"Fisherman layout: {cfg.ui_layout.capitalize()}")
         if found:
             self.log(f"game window {self.window.width}x{self.window.height} "
                      f"at ({self.window.left},{self.window.top})")
@@ -194,6 +182,25 @@ class FishingEngine:
                      f"(the shipped box is 56%x50%).")
 
     # -- lifecycle ---------------------------------------------------------
+    def refresh_calibration(self) -> bool:
+        """Reload geometry and the active template while idle, retaining bait and devices."""
+        if self.running:
+            raise RuntimeError("Stop the macro before changing calibration.")
+        self.window, found = find_game_window(self.cfg.window_title, self.screen)
+        d = self.cfg.detection
+        self.bar_search = self.window.sub(d.bar_search_left, d.bar_search_top,
+                                          d.bar_search_right, d.bar_search_bottom)
+        self.zone_track = self.window.sub(d.zone_track_left, d.zone_track_top,
+                                          d.zone_track_right, d.zone_track_bottom)
+        self.bite_roi = self.window.sub(d.bite_left, d.bite_top, d.bite_right, d.bite_bottom)
+        self.meter_roi = self.window.sub(d.meter_left, d.meter_top, d.meter_right, d.meter_bottom)
+        self.meter_thr = max(30.0, d.meter_min_score_frac * self.window.height)
+        self._fish_tpl = self._load_fish_template()
+        self._zt_fallback = self._zt_warned = self._clip_warned = False
+        self._zone_w_ref = None
+        shop_mod._clear_menu_page_witness(self)
+        return found
+
     def stop(self) -> None:
         self._stop = True
         # A manual F2/F4 stop and an automatic safety stop must both release a
@@ -366,11 +373,10 @@ class FishingEngine:
             return None
         try:
             import cv2
-            from .config import CONFIG_PATH
-            path = CONFIG_PATH.parent / "fish_template.png"
+            path = self.cfg.template_path()
             if not path.exists():
                 self.log("[warn] fish template is enabled but "
-                         "fish_template.png is missing — recapture it in "
+                         f"{path.name} is missing — recapture it in "
                          "Calibrate -> Advanced.")
                 return None
             tpl = cv2.imread(str(path))

@@ -1,5 +1,10 @@
 # Fishing Macro
 
+**Version 1.8.3:** choose New or Legacy in calibration. Each layout keeps its
+own saved regions, click points, color samples, and fish template. Legacy adds
+fixed-slot NPC navigation and blue catch-card detection. Existing New calibration
+is preserved. See [Legacy setup and validation limits](docs/LEGACY_FISHERMAN.md).
+
 **Start with [GUIDE.html](../GUIDE.html)** after extracting the project. Open it
 in your browser for illustrated calibration, searchable fixes, and answers to
 the common questions from the fishing videos.
@@ -102,8 +107,23 @@ Every position the bot uses is stored as a *fraction* of the game window, so it
 travels between machines — but the numbers it ships with were measured on one
 particular setup. If clicks are missing, calibrate once and you are done.
 
-Open **`easy_run.py` → Calibrate controls**. You get a screenshot of your game
-with the overlays grouped and color-coded:
+Open **`easy_run.py` → Calibrate controls**. Compare the pictures on the first
+visit with your Fisherman menu. **New** has icons beside choices. **Legacy**
+has centered text without icons.
+
+Each layout keeps separate calibration and an optional fish template. Existing
+flat configs become New. Legacy copies fishing regions and fishing color
+samples once, then keeps independent edits. Check its NPC and Craft controls.
+Rod slot, bait, selling, and cooldown choices apply to both layouts.
+
+Use **Change layout** in calibration or **Layout** in the idle Run Console.
+Unsaved edits offer Save, Discard, or Cancel. Close the editor before F2.
+**Check menu on screenshot** marks detected choices on captured pixels.
+Include all four main buttons and their outside edges. Legacy submenus leave
+some middle slots empty. The NPC push and straight alignment still apply.
+Full autonomous Legacy fishing remains to be verified.
+
+The screenshot overlays are grouped and color-coded:
 
 | Group | What it covers |
 |---|---|
