@@ -34,6 +34,48 @@ def clock_for(engine):
 
 
 class NPCRecoveryTests(unittest.TestCase):
+    def test_popup_that_never_clears_stops_sale_before_movement_or_clicks(self):
+        engine = make_engine(scenery())
+        engine.stop = mock.Mock(side_effect=lambda: setattr(engine, '_alive', lambda: False))
+        with clock_for(engine), mock.patch.object(shop, 'wait_popup_clear', return_value=False):
+            self.assertFalse(shop.sell(engine))
+        engine.stop.assert_called()
+        engine.keyboard.tap.assert_not_called()
+        engine.mouse.click_at.assert_not_called()
+
+    def test_stuck_sale_leaves_last_verified_page_without_moving(self):
+        for stuck in ('shop', 'confirm'):
+            with self.subTest(stuck=stuck):
+                engine = make_engine(root_menu())
+                engine.stop = mock.Mock()
+                engine.cfg.sell.confirm_timeout = .4
+                state = ['root']
+                def click(x, y):
+                    rows = shop._falling_menu_buttons(engine)
+                    index = rows.index((x, y))
+                    if state[0] == 'root':
+                        self.assertEqual(index, 0)
+                        state[0] = 'shop'
+                        engine.screen.image = page(('Buy Bait', 'Sell Fish', 'Nevermind'))
+                    elif index == len(rows) - 1:
+                        self.assertEqual(state[0], stuck)
+                        state[0] = 'closed'
+                        engine.screen.image = scenery()
+                    elif state[0] == 'shop':
+                        self.assertEqual(index, 1)
+                        if stuck == 'confirm':
+                            state[0] = 'confirm'
+                            engine.screen.image = page(('Confirm', 'Nevermind'))
+                    else:
+                        self.assertEqual(index, 0)
+                engine.mouse.click_at.side_effect = click
+                with clock_for(engine), mock.patch.object(shop, 'enter_fishing_stance', return_value=True), \
+                        mock.patch.object(shop, 'set_rod'), mock.patch.object(shop, 'craft_up', return_value=False):
+                    self.assertFalse(shop.sell(engine))
+                self.assertEqual(state[0], 'closed')
+                engine.keyboard.tap.assert_not_called()
+                engine.stop.assert_not_called()
+
     def test_closed_dark_scenery_requires_exactly_one_exit_click(self):
         engine = make_engine(root_menu())
         engine.mouse.click_at.side_effect = lambda *_: setattr(engine.screen, 'image', scenery())

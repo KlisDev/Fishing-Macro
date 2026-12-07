@@ -10,7 +10,10 @@ The detector, Update 30 NPC logic, safety watchdog, calibration workflow, and
 all four GUI pages are shared with the Windows build; Linux replaces only the
 window, focus, input, runtime-profile, and F8-overlay layers.
 
-## Shared core in 1.8.3
+## Shared core in 1.8.3.1
+
+The shared 1.8.3.1 patch can cancel a stalled sale on its last verified Shop
+or Confirm page. A catch popup that fails to clear stops the NPC approach.
 
 Both Linux launchers use the same core and version as Windows. Release
 1.8.3 adds separate New/Legacy calibration profiles, Legacy NPC navigation,
@@ -26,13 +29,13 @@ section is still dim, instead of locking onto the bright filled section. It
 also keeps low-progress reels present during that fade. These shared detector
 changes apply to Sober automatically. No config reset is required. Keep both
 ends of the track and the progress strip inside the calibrated search area.
-See [the reproduction and tests](../WINDOWS/docs/ISSUE_53_REEL_WIDTH.md).
+See [reel troubleshooting in GUIDE.html](../GUIDE.html#faq-reel-width).
 
 The issue #55 correction also uses this shared core: it distinguishes the
 Craft action from the Fisherman name banner, keeps hovered NPC rows visible
 to detection, gives page rendering and settling separate bounded budgets,
 and verifies each purchase before crediting bait. See
-[the restock investigation](../WINDOWS/docs/ISSUE_55_BAIT_RESTOCK.md).
+[restock troubleshooting in GUIDE.html](../GUIDE.html#faq-restock-stuck).
 
 Earlier NPC and F8 corrections remain included:
 

@@ -100,6 +100,25 @@ class WindowsOverlayTests(unittest.TestCase):
             self.assertEqual(set(self.root.winfo_children()), before)
             bus.disarm()
 
+    def test_negative_desktop_origin_survives_remap(self):
+        import ctypes
+        from ctypes import wintypes
+
+        self.user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+        self.user32.GetWindowRect.restype = wintypes.BOOL
+        self.overlay = OverlayRenderer(self.root)
+        self.overlay._ox, self.overlay._oy = -480, -240
+        self.overlay.win.withdraw()
+        self.overlay.win.deiconify()
+        self.pump()
+        actual = wintypes.RECT()
+        self.assertTrue(self.user32.GetWindowRect(self.overlay._hwnd, ctypes.byref(actual)))
+        self.assertEqual((actual.left, actual.top), (-480, -240))
+        self.assertEqual((self.overlay.canvas.winfo_rootx(), self.overlay.canvas.winfo_rooty()),
+                         (-480, -240))
+        self.assertEqual((self.overlay.canvas.winfo_width(), self.overlay.canvas.winfo_height()),
+                         (self.overlay._width, self.overlay._height))
+
     def test_nested_reel_frames_and_markers_do_not_paint_into_search_capture(self):
         import ctypes
         from ctypes import wintypes
