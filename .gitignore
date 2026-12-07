@@ -10,6 +10,11 @@ config.json
 diag/
 .claude/
 
+# Local development notes and future plans (keep off the public repository).
+/WINDOWS/docs/
+/LINUX/docs/
+/docs/
+
 # Diagnostic captures. Recordings for tools/vision_suite.py live OUTSIDE the
 # project folder entirely — it gets zipped and sent to testers, so a few
 # hundred MB of gameplay (showing usernames, levels and balances) must not be

@@ -124,9 +124,11 @@ class OverlayRenderer:
         user32 = ctypes.windll.user32
         self._ox = int(user32.GetSystemMetrics(76))     # SM_XVIRTUALSCREEN
         self._oy = int(user32.GetSystemMetrics(77))     # SM_YVIRTUALSCREEN
-        sw = int(user32.GetSystemMetrics(78))           # SM_CXVIRTUALSCREEN
-        sh = int(user32.GetSystemMetrics(79))           # SM_CYVIRTUALSCREEN
-        self.win.geometry(f"{sw}x{sh}{self._ox:+d}{self._oy:+d}")
+        self._width = int(user32.GetSystemMetrics(78))   # SM_CXVIRTUALSCREEN
+        self._height = int(user32.GetSystemMetrics(79))  # SM_CYVIRTUALSCREEN
+        # Set only the size in Tk. A negative Tk geometry offset is relative
+        # to the right/bottom edge, not a signed desktop coordinate.
+        self.win.geometry(f"{self._width}x{self._height}")
         self.win.configure(bg=self.KEY)
         self.win.attributes("-transparentcolor", self.KEY)   # Windows-only
         self.canvas = tk.Canvas(self.win, bg=self.KEY, highlightthickness=0,
@@ -165,6 +167,8 @@ class OverlayRenderer:
                                        ctypes.c_int, ctypes.c_int, ctypes.c_int,
                                        ctypes.c_int, wintypes.UINT]
         user32.SetWindowPos.restype = wintypes.BOOL
+        user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+        user32.GetWindowRect.restype = wintypes.BOOL
         hwnd = user32.GetParent(self.win.winfo_id())
         if not hwnd:
             raise RuntimeError("F8 overlay has no native window; hitboxes disabled")
@@ -180,10 +184,17 @@ class OverlayRenderer:
         previous = user32.SetWindowLongW(hwnd, GWL_EXSTYLE, cur | required)
         if not previous and ctypes.get_last_error():
             raise ctypes.WinError(ctypes.get_last_error())
-        # Flush the style change without moving, resizing, activating or
-        # changing the window's stacking order.
-        if not user32.SetWindowPos(hwnd, None, 0, 0, 0, 0, 0x37):
+        # Apply signed desktop coordinates and the style change together.
+        # SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOZORDER.
+        if not user32.SetWindowPos(hwnd, None, self._ox, self._oy,
+                                  self._width, self._height, 0x34):
             raise ctypes.WinError(ctypes.get_last_error())
+        actual = wintypes.RECT()
+        if not user32.GetWindowRect(hwnd, ctypes.byref(actual)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        expected = (self._ox, self._oy, self._ox + self._width, self._oy + self._height)
+        if (actual.left, actual.top, actual.right, actual.bottom) != expected:
+            raise RuntimeError("F8 overlay bounds could not be verified; hitboxes disabled")
         if user32.GetWindowLongW(hwnd, GWL_EXSTYLE) & required != required:
             raise RuntimeError("F8 click-through could not be verified; hitboxes disabled")
         self._hwnd = hwnd

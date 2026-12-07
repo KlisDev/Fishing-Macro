@@ -182,10 +182,12 @@ def menu_rows_for_layout(image, roi: Rect, layout: str) -> list[tuple[int, int]]
             for button in find_falling_menu_buttons(image)]
     rows = _coherent_menu_stack(rows, roi) if interaction_safety_guard() else rows
     if layout == "legacy" and rows:
-        if len(rows) == MENU_PAGE_ROWS["root"]:
-            raise MenuLayoutMismatch("This stack matches the New menu. "
-                                     "Check the selected Fisherman layout in Calibrate.")
-        raise ShopError("Unrecognized menu rows. Include the entire Fisherman menu and its edges.")
+        # The generic row finder also accepts plain text and scenery with
+        # dark backing. Its row count cannot prove the presence of New icons.
+        # Treat the frame as uncertain and allow the Legacy reader to see a
+        # settled page on a later frame. No click or movement is authorized.
+        raise ShopError("Menu rows are visible but the Legacy layout is unconfirmed. "
+                        "Include the entire choice column and its button edges.")
     return rows
 
 
@@ -752,7 +754,11 @@ def open_npc_dialogue(engine) -> bool:
     cfg = engine.cfg.shop
     m, kb, win, log = engine.mouse, engine.keyboard, engine.window, engine.log
 
-    wait_popup_clear(engine, "before talking to the NPC")
+    if not wait_popup_clear(engine, "before talking to the NPC"):
+        if engine._alive():
+            log("[shop] catch popup did not clear before NPC approach; stopping before movement")
+            engine.stop()
+        return False
 
     # The old path clicked Interact before asking whether the action stack was
     # already visible. If that detector was a frame late, it then sent an S
@@ -890,9 +896,11 @@ def sell(engine, *, stay_at_npc: bool = False) -> bool:
     if npc in ("none", "off", "") or not npc.startswith("f"):
         raise ShopError("selling is only mapped for the fisherman")
 
+    sale_page = None
+
     def fail(why: str) -> bool:
-        log(f"[sell] FAILED: {why} — nothing sold")
-        if not _recover(engine) or not engine._alive():
+        log(f"[sell] sale unverified: {why}")
+        if not engine._alive() or not _recover(engine, sale_page=sale_page) or not engine._alive():
             engine.stop()
             return False
         set_rod(engine, True)
@@ -910,10 +918,12 @@ def sell(engine, *, stay_at_npc: bool = False) -> bool:
             engine, "root", "shop", done=lambda: menu_items(engine) == 3,
             tries=4, wait=s.after_click + 0.6, next_page="shop"):
         return fail("Shop page never appeared")
+    sale_page = getattr(engine, "_menu_page_witness", None)
     if not _click_menu_action_until(
             engine, "shop", "sell_fish", done=lambda: menu_items(engine) == 2,
             tries=4, wait=s.confirm_timeout, next_page="confirm"):
         return fail("sell confirmation never appeared")
+    sale_page = getattr(engine, "_menu_page_witness", None)
     engine._sleep(s.after_click)
     if not _confirm_sale(engine, tries=3, wait=s.confirm_timeout):
         return fail("sell confirmation did not close")
@@ -1264,7 +1274,7 @@ def escape_dialogue(engine) -> bool:
     return True
 
 
-def _recover(engine) -> bool:
+def _recover(engine, *, sale_page=None) -> bool:
     """Best effort: get out of whatever dialogue we are stuck in.
 
     Close a detected craft window, then use the same verified exit as the
@@ -1281,7 +1291,25 @@ def _recover(engine) -> bool:
             engine.mouse.click_at(x, y)
             if not _wait_until(engine, lambda: not craft_up(engine), cfg.close_timeout):
                 return False
-        if not leave_dialogue(engine):
+        # A dropped sale click can strand us on Shop or Confirm. Both have a
+        # bottom Nevermind action. Use the page proved during this sale only
+        # if its live geometry still matches, including just before clicking.
+        if (sale_page and sale_page[0] in ("shop", "confirm")
+                and _same_menu_page_signature(_menu_page_signature(engine),
+                                              sale_page[1], engine.cfg.ui_layout)):
+            page, signature = sale_page
+            engine.log(f"[sell] recovering from {page} using Nevermind")
+            for _ in range(2):
+                if not engine._alive() or not wait_for_menu_page(engine, page, cfg.root_menu_timeout):
+                    return False
+                if not _same_menu_page_signature(engine._menu_page_witness[1], signature,
+                                                 engine.cfg.ui_layout):
+                    return False
+                if click_menu_action(engine, page, "nevermind") and _wait_dialogue_closed(engine, cfg.nevermind_retry):
+                    break
+            else:
+                return False
+        elif not leave_dialogue(engine):
             return False
         # Same post-dismiss lock as the normal exit.
         engine._sleep(cfg.after_nevermind)

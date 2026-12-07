@@ -59,20 +59,50 @@ class MenuReplayTests(unittest.TestCase):
                         self.assertLess(abs(x - (offset.left + scale*cx)), max(4, scale*8))
                         self.assertLess(abs(y - (offset.top + scale*(cy + 59*slot))), max(4, scale*8))
 
-    def test_wrong_layout_stops_before_any_input(self):
-        for layout, picture in (("new", capture("menu")), ("legacy", root_menu())):
-            with self.subTest(layout=layout):
-                engine = make_engine(picture)
-                engine.cfg.select_layout(layout)
-                engine.cfg.shop.menu_left = engine.cfg.shop.menu_top = 0
-                engine.cfg.shop.menu_right = engine.cfg.shop.menu_bottom = 1
-                engine.stop = mock.Mock()
-                engine._alive = lambda: not engine.stop.called
-                with clock_for(engine), mock.patch.object(shop, "wait_popup_clear"):
-                    self.assertFalse(shop.open_npc_dialogue(engine))
-                engine.stop.assert_called_once()
-                engine.mouse.click_at.assert_not_called()
-                engine.keyboard.tap.assert_not_called()
+    def test_confirmed_legacy_in_new_mode_stops_before_any_input(self):
+        engine = make_engine(capture("menu"))
+        engine.stop = mock.Mock()
+        engine._alive = lambda: not engine.stop.called
+        with clock_for(engine), mock.patch.object(shop, "wait_popup_clear"):
+            self.assertFalse(shop.open_npc_dialogue(engine))
+        engine.stop.assert_called_once()
+        engine.mouse.click_at.assert_not_called()
+        engine.keyboard.tap.assert_not_called()
+
+    def test_unverified_four_rows_do_not_stop_legacy_during_shop_transition(self):
+        engine = make_engine(root_menu())
+        engine.cfg.select_layout("legacy")
+        engine.cfg.shop.menu_left = engine.cfg.shop.menu_top = 0
+        engine.cfg.shop.menu_right = engine.cfg.shop.menu_bottom = 1
+        engine.stop = mock.Mock()
+        engine._alive = lambda: not engine.stop.called
+        # The generic detector sees four text rows, but cannot identify a
+        # layout. This frame can't authorize an action or an approach.
+        with clock_for(engine), mock.patch.object(shop, "wait_popup_clear"):
+            self.assertIsNone(shop._menu_page_signature(engine))
+            self.assertFalse(shop.open_npc_dialogue(engine))
+        engine.stop.assert_not_called()
+        engine.mouse.click_at.assert_not_called()
+        engine.keyboard.tap.assert_not_called()
+
+        grab = engine.screen.grab
+        show_shop_at = engine.clock.now + .25
+
+        def grab_transition(rect):
+            if engine.clock.now >= show_shop_at:
+                engine.screen.image = capture("shop")
+            return grab(rect)
+
+        engine.screen.grab = grab_transition
+        with clock_for(engine):
+            self.assertTrue(shop.wait_for_menu_page(engine, "shop", 1.2))
+            self.assertTrue(shop.click_menu_action(engine, "shop", "buy_bait"))
+        x, y = engine.mouse.click_at.call_args.args
+        self.assertLess(abs(x - 158), 8)
+        self.assertLess(abs(y - 55), 8)
+        engine.mouse.click_at.assert_called_once()
+        engine.stop.assert_not_called()
+        engine.keyboard.tap.assert_not_called()
 
     def test_covered_text_cannot_authorize_a_shorter_page_or_a_walk(self):
         engine = replay("menu")
