@@ -290,6 +290,8 @@ class BarGeometry:
     band_rows: int = 0          # height of the playfield band inside `full`
     prog_row0: int = 0          # first progress row inside `full`
     prog_rows: int = 0
+    divider_row: int | None = None  # verified dark separator, relative to full
+    partial_width: bool = False
 
     def slice_band(self, img: np.ndarray) -> np.ndarray:
         return img[:self.band_rows]
@@ -298,6 +300,27 @@ class BarGeometry:
         if not self.prog_rows:
             return None
         return img[self.prog_row0:self.prog_row0 + self.prog_rows]
+
+    def divider_missing(self, frame: np.ndarray) -> bool:
+        if self.divider_row is None:
+            return False
+        step = max(1, self.width // 64)
+        divider = frame[self.divider_row, ::step]
+        field = frame[self.band_rows // 2, ::step]
+        return _divider_pixels(divider, field).mean() < 0.5
+
+    def same_reel_row(self, other: BarGeometry) -> bool:
+        """Both playfields and their separate progress strips agree vertically."""
+        if self.prog is None or other.prog is None:
+            return False
+        slack = max(3, min(self.band_rows, other.band_rows) // 6)
+        return (abs(self.y0 - other.y0) <= slack and abs(self.y1 - other.y1) <= slack
+                and max(self.prog.top, other.prog.top) < min(self.prog.bottom, other.prog.bottom))
+
+    def same_reel_bounds(self, other: BarGeometry) -> bool:
+        slack = max(3, min(self.band_rows, other.band_rows) // 8)
+        return (abs(self.x0 - other.x0) <= slack and abs(self.x1 - other.x1) <= slack
+                and self.same_reel_row(other))
 
     @property
     def width(self) -> int:
@@ -388,6 +411,56 @@ def _longest_run(mask_row: np.ndarray):
     ends = np.flatnonzero(d == -1)
     i = int(np.argmax(ends - starts))
     return int(starts[i]), int(ends[i])
+
+
+def _divider_pixels(divider: np.ndarray, field: np.ndarray) -> np.ndarray:
+    """The near-black line immediately below the brighter playfield."""
+    level = divider.max(axis=-1).astype(np.int16)
+    return (level < 20) & (field.max(axis=-1) >= level + 8)
+
+
+def _bar_geometry(img: np.ndarray, origin: tuple[int, int], x0: int, x1: int,
+                  y0: int, y1: int, zone_w: float,
+                  progress_rows: tuple[int, int] | None,
+                  progress_width_mask: np.ndarray) -> BarGeometry:
+    ox, oy = origin
+    w = x1 - x0
+    strip = Rect(ox + x0, oy + y0, w, y1 - y0)
+    p0, p1 = progress_rows if progress_rows is not None else (y1, y1)
+    prog = Rect(strip.left, oy + p0, w, p1 - p0) if progress_rows else None
+    full = Rect(strip.left, strip.top, w, p1 - y0)
+    geo = BarGeometry(strip.left, strip.right, strip.top, strip.bottom, strip,
+                      float(zone_w), prog=prog, full=full, band_rows=strip.height,
+                      prog_row0=p0 - y0 if prog else 0, prog_rows=p1 - p0)
+    if p0 <= y1:
+        return geo
+
+    # Selected Bait text can split the progress strip. Check its measured ends
+    # against an independent edge in this frame before locking the width.
+    field = img[(y0 + y1) // 2]
+    xs = slice(x0, x1, max(1, w // 64))
+    support = _divider_pixels(img[y1:p0, xs], field[xs]).mean(axis=1)
+    rows = np.flatnonzero(support >= .85)
+    if rows.size:
+        y = y1 + int(rows[rows.size // 2])
+        geo.divider_row = y - y0
+        # Look for a second stretch of the progress strip under the continuing
+        # divider. A dark background or the game's red low-progress fill alone
+        # must not disqualify an otherwise usable read.
+        margin = max(8, w // 16)
+        for start, direction in ((x0 - 1, -1), (x1, 1)):
+            columns = start + direction * np.arange(3 * margin)
+            columns = columns[(columns >= 0) & (columns < img.shape[1])]
+            if len(columns) < margin:
+                continue
+            edge = _divider_pixels(img[y, columns], field[columns])
+            if edge[:margin].mean() >= .85:
+                green = progress_width_mask[p0:p1, columns].mean(axis=0) > .35
+                run = _longest_run(edge & green)
+                if run and run[1] - run[0] >= margin // 2:
+                    geo.partial_width = True
+                    break
+    return geo
 
 
 def find_bar(img: np.ndarray, origin: tuple[int, int],
@@ -494,23 +567,9 @@ def find_bar(img: np.ndarray, origin: tuple[int, int],
         if field_mask[y_top:y_bot, x0:x1].mean() < .5:
             continue
 
-        ox, oy = origin
-        strip = Rect(ox + x0, oy + y_top, max(1, x1 - x0), max(1, y_bot - y_top))
-        prog = None
-        if prog_rows:
-            p0, p1 = min(prog_rows), max(prog_rows) + 1
-            prog = Rect(ox + x0, oy + p0, max(1, x1 - x0), max(1, p1 - p0))
-        full_top = y_top
-        full_bot = max(y_bot, (prog_rows and max(prog_rows) + 1) or y_bot)
-        full = Rect(ox + x0, oy + full_top, max(1, x1 - x0),
-                    max(1, full_bot - full_top))
-        return BarGeometry(
-            x0=ox + x0, x1=ox + x1, y0=oy + y_top, y1=oy + y_bot,
-            strip=strip, zone_w=float(zone_r - zone_l), prog=prog, full=full,
-            band_rows=y_bot - y_top,
-            prog_row0=(min(prog_rows) - full_top) if prog_rows else 0,
-            prog_rows=(max(prog_rows) + 1 - min(prog_rows)) if prog_rows else 0,
-        )
+        progress_rows = (min(prog_rows), max(prog_rows) + 1) if prog_rows else None
+        return _bar_geometry(img, origin, x0, x1, y_top, y_bot,
+                             zone_r - zone_l, progress_rows, pwidth)
 
     return find_bar_by_strip(img, origin, colors, det, min_w, max_w)
 
@@ -592,7 +651,9 @@ def find_bar_by_strip(img: np.ndarray, origin: tuple[int, int], colors: Colors,
                 misses = 0
             else:
                 misses += 1
-                if misses >= 4:
+                # The thin black top outline can be just one or two rows tall.
+                # Crossing it merges a grey dock or NPC into the playfield.
+                if misses >= 4 or (img[y, x0:x1:4].max(axis=1) < 20).mean() >= .85:
                     break
         y_bot = band_bot + 1
         # A real strip has a deep playfield above it; a HUD bar has almost
@@ -617,18 +678,8 @@ def find_bar_by_strip(img: np.ndarray, origin: tuple[int, int], colors: Colors,
         if (zone_r - zone_l) > (x1 - x0) * 0.9:
             continue
 
-        ox, oy = origin
-        y_t, y_b = y_top + 3, y_bot - 3
-        strip = Rect(ox + x0, oy + y_t, max(1, x1 - x0), max(1, y_b - y_t))
-        prog = Rect(ox + x0, oy + p0, max(1, x1 - x0), max(1, p1 - p0))
-        full = Rect(ox + x0, oy + y_t, max(1, x1 - x0), max(1, p1 - y_t))
-        return BarGeometry(
-            x0=ox + x0, x1=ox + x1, y0=oy + y_t, y1=oy + y_b,
-            strip=strip, zone_w=float(zone_r - zone_l), prog=prog, full=full,
-            band_rows=y_b - y_t,
-            prog_row0=p0 - y_t,
-            prog_rows=p1 - p0,
-        )
+        return _bar_geometry(img, origin, x0, x1, y_top + 3, y_bot - 3,
+                             zone_r - zone_l, (p0, p1), pwidth)
     return None
 
 
@@ -1193,16 +1244,7 @@ def update30_dialogue_present(img: np.ndarray, c: Colors | None = None) -> bool:
     return False
 
 
-def legacy_catch_panel_mask(img: np.ndarray, c: Colors | None = None) -> np.ndarray:
-    """Legacy translucent blue backing, optionally widened by its own sample."""
-    b, g, r = _split(img)
-    panel = (b > r + 25) & (b < 210) & (g < 160) & (r < 140)
-    if c is not None and c.cap_dialogue_on:
-        panel |= _near(img, c.cap_dialogue_bgr, c.cap_dialogue_tol)
-    return panel
-
-
-def legacy_catch_card_present(img: np.ndarray, c: Colors | None = None) -> bool:
+def legacy_catch_card_present(img: np.ndarray) -> bool:
     """Look for the two left-aligned catch-detail lines in the calibrated ROI.
 
     This is a structural detector, not OCR. Blue water alone is insufficient:
@@ -1219,7 +1261,8 @@ def legacy_catch_card_present(img: np.ndarray, c: Colors | None = None) -> bool:
     if scale < 1:
         img = cv2.resize(img, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
     h, w = img.shape[:2]
-    panel = legacy_catch_panel_mask(img, c)
+    b, g, r = _split(img)
+    panel = (b > r + 25) & (b < 210) & (g < 160) & (r < 140)
     white = cv2.inRange(img, (215, 215, 215), (255, 255, 255))
     # Join letters and short word gaps without joining the two lines.
     join = max(9, min(31, h // 12)) | 1

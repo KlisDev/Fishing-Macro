@@ -837,7 +837,6 @@ CALIB_IMAGE_ALIASES = {
 
 LEGACY_NPC_REFERENCES = {
     "popup": "popup",
-    "dialogue": "popup",
     "menu": "menu",
     "learn": "learn_position",
     "learn_click": "learn_position",
@@ -1071,7 +1070,9 @@ class Calibrator(ctk.CTkToplevel):
             "menu", "center", "craft_btn", "craft_plus", "craft_button",
             "craft_close",
         )
-        self._color_keys = tuple(key for key, _label, _desc in COLOR_ITEMS)
+        color_items = [item for item in COLOR_ITEMS
+                       if cfg.ui_layout != "legacy" or item[0] != "dialogue"]
+        self._color_keys = tuple(key for key, _label, _desc in color_items)
         # Set by shoot(). Until then there is nothing to draw against, and
         # every coordinate helper would raise on a missing attribute.
         self.win = None
@@ -1174,9 +1175,7 @@ class Calibrator(ctk.CTkToplevel):
         ctk.CTkLabel(hdr, text="OPTIONAL COLOR SAMPLES", anchor="w",
                      font=ctk.CTkFont(size=11, weight="bold"),
                      text_color=COLOR_ACCENT).pack(side="left")
-        for key, label, _desc in COLOR_ITEMS:
-            if cfg.ui_layout == "legacy" and key == "dialogue":
-                label = "Catch-card panel (blue)"
+        for key, label, _desc in color_items:
             row = ctk.CTkButton(
                 left, text=f"SAMPLE   {label}", anchor="w", height=38,
                 corner_radius=10, fg_color="transparent", hover_color="#3c2345",
@@ -1504,18 +1503,12 @@ class Calibrator(ctk.CTkToplevel):
         legacy = self.cfg.ui_layout == "legacy"
         if legacy and key == "popup":
             label = "Catch-card text area (Species + Weight)"
-        elif legacy and key == "dialogue":
-            label = "Catch-card panel (blue)"
         if advanced:
             do, avoid, check = COLOR_GUIDES.get(
                 key, ("Click the exact color the detector should recognise.",
                       "Avoid text, borders, and animated effects.",
                       "The swatch matches the intended game element."))
             purpose = f"Optional color sample: {label}. It supplements the built-in detector for this computer."
-            if legacy and key == "dialogue":
-                do = "Click a plain dark-blue patch behind the Species and Weight text on an actual catch card."
-                avoid = "Avoid white letters, the avatar, fish, and uncovered water. Legacy has no yellow catch-card header."
-                check = "The preview highlights panel backing. Detection still requires both white detail lines inside the catch-card area."
             mode = "OPTIONAL COLOR SAMPLE"
             extra = ("Click once on a plain, stable part of the target. The pink overlay shows the pixels that match. "
                      "Use Reset to return to the built-in color. This does not move any click point or region.")
@@ -2028,6 +2021,8 @@ class Calibrator(ctk.CTkToplevel):
     # -- Advanced: per-machine color capture ------------------------------
     def select_color(self, key: str) -> None:
         """Enter eyedropper mode for the color element `key`."""
+        if key not in self._color_keys:
+            return
         self.sel = None                        # turn off box/dot editing
         self.pick = key
         self.ztrack_frame.grid_remove()        # not a box selection
@@ -2148,9 +2143,7 @@ class Calibrator(ctk.CTkToplevel):
             return None
         try:
             rgb = np.asarray(self._shot).copy()          # RGB
-            mask_fn = (vision.legacy_catch_panel_mask
-                       if self.pick == "dialogue" and self.cfg.ui_layout == "legacy"
-                       else COLOR_MASK[self.pick])
+            mask_fn = COLOR_MASK[self.pick]
             mask = mask_fn(rgb[:, :, ::-1], self.cfg.colors)
             tint = np.array([236, 72, 249], np.uint8)    # COLOR_ACCENT in RGB
             rgb[mask] = (rgb[mask] // 2 + tint // 2)      # blend so shape shows

@@ -508,8 +508,7 @@ def popup_up(engine) -> bool:
     if engine.cfg.ui_layout == "legacy":
         # The Legacy card has no yellow title. Use only its calibrated text
         # area; do not revive the old panel-coverage test that matched water.
-        if not legacy_catch_card_present(engine.screen.grab(_dialog_roi(engine)),
-                                          engine.cfg.colors):
+        if not legacy_catch_card_present(engine.screen.grab(_dialog_roi(engine))):
             return False
         # A cropped pair of Shop choices can resemble catch details. The
         # separately calibrated full menu proves that these are NPC actions.
@@ -567,6 +566,49 @@ def clear_recipe_note(engine) -> bool:
     return True
 
 
+def _dismiss_stalled_legacy_card(engine) -> bool:
+    """Try the normal catch dismiss clicks with the cursor still pinned on the card."""
+    d = engine.cfg.dialog
+    clear_for = max(.24, d.after_clear)
+    gap = max(.1, engine.cfg.timing.catch_click_gap)
+    next_click = time.perf_counter()
+    deadline = next_click + gap + max(d.clear_timeout, clear_for + 2 * d.poll)
+    clear_since = None
+    clicks = 0
+    try:
+        while engine._alive() and time.perf_counter() < deadline:
+            if (_menu_page_signature(engine) != () or craft_up(engine)
+                    or learn_up(engine) or engine._look_for_bar() is not None):
+                return False
+            visible = popup_up(engine)
+            now = time.perf_counter()
+            if not visible:
+                if clear_since is None:
+                    clear_since = now
+                elif now - clear_since >= clear_for:
+                    engine.log("[catch] Legacy catch card cleared before the NPC visit")
+                    return True
+            elif clicks < 2 and now >= next_click:
+                point = _shift_lock_cursor_position(engine)
+                box = _dialog_roi(engine)
+                if (point is None or not _shift_lock_centered(engine, point)
+                        or not (box.left <= point[0] < box.right
+                                and box.top <= point[1] < box.bottom)):
+                    return False
+                if not engine._alive():
+                    return False
+                engine.mouse.click()
+                clicks += 1
+                engine.log(f"[catch] clicked the visible Legacy catch card ({clicks}/2)")
+                next_click = time.perf_counter() + gap
+            if visible:
+                clear_since = None
+            time.sleep(max(.03, d.poll))
+    except Exception as exc:
+        engine.log(f"[catch] could not verify Legacy catch-card recovery: {exc}")
+    return False
+
+
 def wait_popup_clear(engine, why: str = "", timeout: float | None = None) -> bool:
     """Block until nothing is covering the middle of the screen.
 
@@ -582,7 +624,8 @@ def wait_popup_clear(engine, why: str = "", timeout: float | None = None) -> boo
     d = engine.cfg.dialog
     if not d.enabled:
         return True
-    deadline = time.perf_counter() + (d.clear_timeout if timeout is None else timeout)
+    duration = d.clear_timeout if timeout is None else timeout
+    deadline = time.perf_counter() + duration
     learned = False
     saw_popup = False
     while time.perf_counter() < deadline:
@@ -604,8 +647,11 @@ def wait_popup_clear(engine, why: str = "", timeout: float | None = None) -> boo
             set_shift_lock(engine, was_locked)
             continue
         time.sleep(d.poll)
-    engine.log(f"[catch] popup still up after {d.clear_timeout:.0f}s"
-               f"{' (' + why + ')' if why else ''} — carrying on")
+    engine.log(f"[catch] popup still up after {duration:g}s"
+               f"{' (' + why + ')' if why else ''}")
+    if (saw_popup and not learned and engine.cfg.ui_layout == "legacy"
+            and engine._shift_lock and engine._shift_lock_verified and engine._alive()):
+        return _dismiss_stalled_legacy_card(engine)
     return False
 
 
@@ -756,7 +802,8 @@ def open_npc_dialogue(engine) -> bool:
 
     if not wait_popup_clear(engine, "before talking to the NPC"):
         if engine._alive():
-            log("[shop] catch popup did not clear before NPC approach; stopping before movement")
+            log("[shop] could not verify that the catch popup cleared. Stopping before movement. "
+                "Clear the popup manually and leave Shift Lock OFF before restarting.")
             engine.stop()
         return False
 
@@ -909,6 +956,8 @@ def sell(engine, *, stay_at_npc: bool = False) -> bool:
 
     log("[sell] selling the fish stock")
     if not open_npc_dialogue(engine):
+        if not engine._alive():
+            return False
         return fail("NPC dialogue never opened")
 
     # The root has four rows, Shop has three, then Confirm has two. Count the
@@ -1193,6 +1242,8 @@ def buy(engine, amount: int, first_time: bool = False) -> bool:
         f"({n_plus} '+' click{'s' if n_plus != 1 else ''})")
 
     if not open_npc_dialogue(engine):
+        if not engine._alive():
+            return False
         return fail("NPC dialogue never opened — either you are out of "
                     "interaction range, or the menu box needs calibrating "
                     "(easy_run.py -> Calibrate controls -> shop.menu)")
