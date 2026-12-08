@@ -10,7 +10,9 @@ The detector, Update 30 NPC logic, safety watchdog, calibration workflow, and
 all four GUI pages are shared with the Windows build; Linux replaces only the
 window, focus, input, runtime-profile, and F8-overlay layers.
 
-## Shared core in 1.8.3.1
+## Shared core in 1.8.3.2
+
+The macro can recover during a fight if it initially detects only part of the reel bar.
 
 The shared 1.8.3.1 patch can cancel a stalled sale on its last verified Shop
 or Confirm page. A catch popup that fails to clear stops the NPC approach.
@@ -18,8 +20,8 @@ or Confirm page. A catch popup that fails to clear stops the NPC approach.
 Both Linux launchers use the same core and version as Windows. Release
 1.8.3 adds separate New/Legacy calibration profiles, Legacy NPC navigation,
 and Legacy catch-card detection with its own reference images. Calibrate
-both complete Species and Weight lines for Legacy; its optional catch-card
-sample targets blue panel backing. New mode retains its yellow-header check.
+both complete Species and Weight lines for Legacy. The detector checks the
+panel background automatically. New mode supports a yellow-header sample.
 Existing configs remain compatible. Live Sober validation is still pending.
 
 The earlier 1.8.2.1 reel-width and bait-restock corrections remain included below.

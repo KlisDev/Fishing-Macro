@@ -1,6 +1,6 @@
 # Fishing Macro
 
-**Version 1.8.3.1** adds recovery for stalled sales. Choose New or Legacy in calibration. Each layout keeps its
+**Version 1.8.3.2** can recover when the macro detects only part of the reel bar. Choose New or Legacy in calibration. Each layout keeps its
 own saved regions, click points, color samples, and fish template. Legacy adds
 fixed-slot NPC navigation and blue catch-card detection. Existing New calibration
 is preserved. See the calibration section in [GUIDE.html](GUIDE.html#calibration).

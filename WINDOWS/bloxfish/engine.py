@@ -346,12 +346,33 @@ class FishingEngine:
             if not self._alive():
                 break
             g = self._look_for_bar()
-            if g is not None:
+            if g is not None and not g.partial_width:
                 seen += 1
                 if g.width > best.width:
                     best = g
         self._lock_frames_seen = seen
         return best
+
+    def _wider_reel_read(self, locked: BarGeometry, region: Rect, min_gain: int) -> BarGeometry | None:
+        """Look for the rest of a one-sided lock inside the same calibration box."""
+        if locked.prog is None:
+            return None
+        # Only search sideways. Including the dock above a known reel can
+        # change the measured height when the zone turns grey.
+        pad = max(4, locked.band_rows // 8)
+        top = max(region.top, locked.y0 - pad)
+        bottom = min(region.bottom, locked.prog.bottom + pad)
+        if bottom <= top:
+            return None
+        candidate = self._find_bar_in(Rect(region.left, top, region.width, bottom - top))
+        if (candidate is None or candidate.partial_width
+                or candidate.width < locked.width + min_gain
+                or not locked.same_reel_row(candidate)):
+            return None
+        slack = max(3, locked.band_rows // 8)
+        if min(abs(candidate.x0 - locked.x0), abs(candidate.x1 - locked.x1)) > slack:
+            return None
+        return candidate
 
     def _bite_now(self) -> bool:
         DEBUG.box("bite marker", self.bite_roi)
@@ -687,16 +708,21 @@ class FishingEngine:
         """Drive the minigame. Returns True if we saw it through to the end."""
         t = self.cfg.timing
         geo = None
+        saw_partial = False
         deadline = time.perf_counter() + t.bite_to_bar_timeout
         while self._alive() and time.perf_counter() < deadline:
-            geo = self._look_for_bar()
-            if geo is not None:
-                break
+            candidate = self._look_for_bar()
+            if candidate is not None:
+                if not candidate.partial_width:
+                    geo = candidate
+                    break
+                saw_partial = True
             time.sleep(0.02)
 
         if geo is None:
             self.stats.missed_bar += 1
-            self.log("[reel] bar never appeared")
+            self.log("[reel] only part of the progress strip was visible; could not lock the reel"
+                     if saw_partial else "[reel] bar never appeared")
             self._dump_diag("no_bar")
             return False
 
@@ -730,6 +756,17 @@ class FishingEngine:
         out_ticks = 0
         drive_ticks = 0
         t0 = time.perf_counter()
+        # Some opening frames expose only one end of the rail. A normal tight
+        # calibration leaves too little room for a large extension, so those
+        # reels keep the single small capture on every steering tick.
+        region = self._read_region()
+        min_gain = max(8, geo.width // 3)
+        left_room, right_room = geo.x0 - region.left, region.right - geo.x1
+        one_sided = abs(left_room - right_room) >= min_gain
+        next_width_check = float("inf")
+        if geo.prog is not None and max(left_room, right_room) >= min_gain:
+            next_width_check = t0 + .25
+        pending_wider = None
 
         cc = self.cfg.chest
         chest_min_w = int(cc.min_width_frac * track_w) if cc.enabled else 0
@@ -751,16 +788,9 @@ class FishingEngine:
             now = time.perf_counter()
             ticks += 1
 
-            # Hard stop: a real minigame never lasts this long. If we are still
-            # here, the detector is latched onto something that is not a live
-            # bar; abandon it so the outer loop recasts.
+            # Bound the time spent on one lock. Save the frame so a long fight
+            # and a lock on scenery can be told apart when reviewing the run.
             if now - t0 > t.max_reel_seconds:
-                # A real minigame is 5-6 s, so hitting this ceiling means the
-                # reel loop was latched onto something that is not a live bar
-                # for the whole 12 s -- the "forgets it is fishing" symptom. It
-                # has no diag hook (unlike "bar never appeared"), so the pixels
-                # it was stuck on were never captured. Grab them now: what sits
-                # at the locked strip/prog is the whole answer.
                 timed_out = True
                 self._dump_diag("stuck_reel")
                 break
@@ -771,7 +801,44 @@ class FishingEngine:
                           self._zone_w_ref, chest_min_w,
                           self.cfg.detection.bar_track_min_frac,
                           self._fish_tpl, self.cfg.detection.fish_tpl_thr)
-            if st is None:
+            pimg = geo.slice_prog(frame)
+            # Revisit a possible short lock after the opening text fades, or
+            # if the target subsequently disappears while progress is visible.
+            if (now >= next_width_check and
+                    ((one_sided and now - t0 <= 1.25) or pending_wider is not None
+                     or st is None or st.fish_c is None)):
+                next_width_check = now + .35
+                wider = None
+                if pimg is not None and progress_bar_present(pimg, self.cfg.detection.prog_present_frac):
+                    wider = self._wider_reel_read(geo, region, min_gain)
+                    if not self._alive():
+                        break
+                if wider is not None and pending_wider is not None and wider.same_reel_bounds(pending_wider):
+                    self.log(f"[reel] corrected track width from {geo.width} to {wider.width} px")
+                    # Chest memory is in fractions of the original track.
+                    # Keep each remembered chest at its actual screen pixel.
+                    scale = track_w / wider.width
+                    offset = (geo.x0 - wider.x0) / wider.width
+                    chest_done = [offset + x * scale for x in chest_done]
+                    if chest_at is not None:
+                        chest_at = offset + chest_at * scale
+                    geo = wider
+                    track_w = float(geo.width)
+                    self._zone_w_ref = geo.zone_w
+                    chest_min_w = int(cc.min_width_frac * track_w) if cc.enabled else 0
+                    self.controller.reset()
+                    fish_half = 0.0
+                    progress = last_progress = None
+                    lost_since = None
+                    next_width_check = float("inf")
+                    continue  # grab the corrected rectangle before giving input
+                pending_wider = wider
+            # A grey dock can still yield a zone (and even a fish) after the
+            # panel vanishes. When both of its independent edges disappear,
+            # suspend steering and use the existing lost-bar grace interval.
+            scenery = (st is not None and pimg is not None and geo.divider_missing(frame)
+                       and not progress_bar_present(pimg, self.cfg.detection.prog_present_frac))
+            if st is None or scenery:
                 # Time, not frames. The loop is unpaced (~60-140 Hz), so the old
                 # 6-frame rule declared the fish caught after ~100 ms of not
                 # reading the bar — a single hiccup from lighting, a sprite or a
@@ -784,21 +851,14 @@ class FishingEngine:
                     # flick has to fire now — the card renders within a couple
                     # of frames and the trick stops working once it is up.
                     # Waiting for `bar_lost_seconds` here would be far too late.
-                    pimg0 = geo.slice_prog(frame)
-                    gone = not (pimg0 is not None and progress_bar_present(
-                        pimg0, self.cfg.detection.prog_present_frac))
-                    if gone and not flicked and self.cfg.timing.rod_flick:
-                        shop_mod.flick_rod(self)
-                        flicked = True
+                    if st is None and not flicked and self.cfg.timing.rod_flick:
+                        if pimg is None or not progress_bar_present(pimg, self.cfg.detection.prog_present_frac):
+                            shop_mod.flick_rod(self)
+                            flicked = True
                 if now - lost_since >= self.cfg.detection.bar_lost_seconds:
-                    # Losing the *zone* is not the same as the catch being over.
-                    # A chest parked on a small zone hides nearly all of it, and
-                    # ending here means clicking and recasting mid-fight — the
-                    # "forgot it was fishing" bug. The progress strip is the
-                    # honest witness: nothing is ever drawn over it, so if it is
-                    # still there, so is the minigame.
-                    pimg = geo.slice_prog(frame)
-                    strip_up = pimg is not None and progress_bar_present(
+                    # A chest can hide nearly the whole zone. A visible
+                    # progress strip still confirms a live fight in that case.
+                    strip_up = not scenery and pimg is not None and progress_bar_present(
                         pimg, self.cfg.detection.prog_present_frac)
                     if strip_up:
                         if not stalling:
@@ -900,7 +960,6 @@ class FishingEngine:
             # Progress comes from the same grab, so reading it every tick is
             # free. The chest logic needs it to decide whether a detour is
             # affordable.
-            pimg = geo.slice_prog(frame)
             p = read_progress(pimg, self.cfg.colors) if pimg is not None else None
             if p is not None:
                 progress = p

@@ -272,7 +272,7 @@ class LayoutEditorTests(unittest.TestCase):
                 editor = app._calib
                 self.assertNotIn("menu_item3", editor.buttons)
                 for key, reference in LEGACY_NPC_REFERENCES.items():
-                    if key in ("craft", "dialogue"):
+                    if key == "craft":
                         editor.select_color(key)
                     else:
                         editor.select(key)
@@ -289,9 +289,10 @@ class LayoutEditorTests(unittest.TestCase):
                 editor.select("popup")
                 self.assertIn("Species and Weight", editor.d_do.cget("text"))
                 self.assertNotIn("Update 30", editor.guide_extra.cget("text"))
+                self.assertNotIn("dialogue", editor.color_buttons)
+                self.assertNotIn("dialogue", editor._color_keys)
                 editor.select_color("dialogue")
-                self.assertEqual(editor.d_title.cget("text"), "Catch-card panel (blue)")
-                self.assertIn("dark-blue", editor.d_do.cget("text"))
+                self.assertEqual(editor.sel, "popup")
                 frame = capture("menu")
                 editor._shot = Image.fromarray(frame[:, :, ::-1])
                 editor.found = True

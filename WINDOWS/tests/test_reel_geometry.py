@@ -9,7 +9,7 @@ import numpy as np
 from bloxfish.capture import Rect
 from bloxfish.config import Config
 from bloxfish.engine import FishingEngine
-from bloxfish.vision import find_bar, find_bar_by_strip, progress_bar_present, read_progress
+from bloxfish.vision import find_bar, find_bar_by_strip, progress_bar_present, read_bar, read_progress
 
 
 def reel_image(scale=1., grey=False, dim=True, fill=.62, gap=0):
@@ -133,6 +133,232 @@ class ReelGeometryTests(unittest.TestCase):
                                  _look_for_bar=mock.Mock(side_effect=geometries[1:]))
         locked = FishingEngine._acquire_widest(engine, geometries[0])
         self.assertAlmostEqual(locked.width, 900, delta=2)
+
+    def test_bait_label_can_leave_either_half_of_a_live_strip_visible(self):
+        cfg = Config()
+        for left in (500, 570):
+            with self.subTest(left=left):
+                frame = reel_image(grey=True, dim=False)
+                frame[140:152, left:left+30] = (235, 235, 235)
+                geo = find_bar(frame, (0, 0), cfg.colors, cfg.detection, 1100)
+                self.assertIsNotNone(geo)  # still a live fight for the cast guard
+                self.assertTrue(geo.partial_width)
+                self.assertLess(geo.width, 600)
+                guard = find_bar_by_strip(frame, (0, 0), cfg.colors, cfg.detection, 198, 1089)
+                self.assertIsNotNone(guard)
+                self.assertTrue(guard.partial_width)
+
+    def test_red_low_progress_fill_can_still_acquire_a_live_reel(self):
+        cfg = Config()
+        frame = reel_image(grey=True, dim=False)
+        frame[140:152, 100:250] = (40, 55, 200)
+        geo = find_bar(frame, (0, 0), cfg.colors, cfg.detection, 1100)
+        self.assertIsNotNone(geo)
+        self.assertFalse(geo.partial_width)
+
+    def test_optional_divider_is_not_required_to_track_an_intact_reel(self):
+        frame = reel_image()
+        frame[130:140] = (68, 54, 50)
+        geo = self.assert_full_width(frame)
+        self.assertIsNone(geo.divider_row)
+        self.assertFalse(geo.partial_width)
+        self.assertFalse(geo.divider_missing(frame[geo.full.top:geo.full.bottom,
+                                                   geo.full.left:geo.full.right]))
+
+    def test_grey_floor_above_thin_outline_stays_out_of_the_alarm_zone(self):
+        cfg = Config()
+        for scale in (1., 2.):
+            with self.subTest(scale=scale):
+                frame = reel_image(grey=True)
+                frame[:69] = (89, 89, 89)
+                frame[69, 95:1005] = (8, 7, 9)
+                frame = cv2.resize(frame, None, fx=scale, fy=scale,
+                                   interpolation=cv2.INTER_NEAREST)
+                geo = find_bar(frame, (0, 0), cfg.colors, cfg.detection, frame.shape[1])
+                self.assertIsNotNone(geo)
+                self.assertFalse(geo.partial_width)
+                self.assertGreaterEqual(geo.y0, 70*scale)
+                self.assertAlmostEqual(geo.zone_w, 250*scale, delta=4*scale)
+
+    def _play_reel(self, cfg, scene, origin=(0, 0)):
+        """Drive the production reel loop with frames from a synthetic desktop."""
+        from bloxfish import engine as engine_mod
+
+        cfg.timing.control_hz = 0
+        engine = object.__new__(FishingEngine)
+        engine.cfg = cfg
+        engine.window = engine.bar_search = Rect(*origin, 1100, 230)
+        engine.zone_track = None
+        engine.stats = engine_mod.Stats()
+        engine.mouse = mock.Mock()
+        engine.controller = mock.Mock()
+        engine.controller.accel = 2.
+        engine.controller.step.return_value = SimpleNamespace(error=0., hold=True)
+        engine.log = mock.Mock()
+        engine.running = engine._stop = False
+        engine._fish_tpl = None
+        engine._dump_diag = mock.Mock()
+        now = 0.
+        grabs = []
+
+        def sleep(dt):
+            nonlocal now
+            now += dt
+
+        def grab(rect):
+            sleep(.02)
+            grabs.append((now, rect))
+            frame = scene(now, rect, engine)
+            x, y = rect.left - origin[0], rect.top - origin[1]
+            return frame[y:y + rect.height, x:x + rect.width]
+
+        engine.screen = SimpleNamespace(grab=grab)
+        with mock.patch.object(engine_mod, 'time', SimpleNamespace(
+                perf_counter=lambda: now, sleep=sleep)), \
+             mock.patch.object(engine_mod.shop_mod, 'flick_rod') as flick:
+            finished = engine._reel()
+        engine.mouse.release.assert_called_once()
+        return SimpleNamespace(engine=engine, grabs=grabs, finished=finished,
+                               elapsed=now, flick=flick)
+
+    def test_reel_waits_for_whole_strip_and_ignores_floor_afterwards(self):
+        cfg = Config()
+        cfg.detection.bar_lock_frames = 1
+        cfg.chest.enabled = False
+        live = reel_image(grey=True, dim=False, fill=.99)
+        blocked = live.copy()
+        blocked[140:152, 570:600] = (235, 235, 235)
+        hidden_divider = live.copy()
+        hidden_divider[130:140] = (48, 48, 48)
+        hidden_progress = live.copy()
+        hidden_progress[140:152] = (48, 48, 48)
+        floor = np.full_like(live, (34, 34, 34))
+        floor[:, 350:650] = (89, 89, 89)
+        floor[:, 450:510] = (133, 153, 16)
+
+        def scene(now, _rect, _engine):
+            if now < .4:
+                return blocked
+            if now < .6:
+                return live
+            if now < .7:
+                return hidden_divider
+            if now < .8:
+                return hidden_progress
+            return floor
+        # The dock satisfies the old read even with the track coverage check.
+        geo = find_bar(live, (0, 0), cfg.colors, cfg.detection, 1100)
+        strip = floor[geo.y0:geo.y1, geo.x0:geo.x1]
+        floor_state = read_bar(strip, geo, cfg.colors, geo.zone_w,
+                               track_min_frac=cfg.detection.bar_track_min_frac)
+        self.assertIsNotNone(floor_state)
+        self.assertIsNotNone(floor_state.fish_c)
+        run = self._play_reel(cfg, scene)
+        self.assertTrue(run.finished)
+        steering_times = [call.args[0] for call in run.engine.controller.step.call_args_list]
+        self.assertTrue(steering_times)
+        self.assertGreaterEqual(min(steering_times), .4)
+        self.assertTrue(any(.6 <= t < .7 for t in steering_times))
+        self.assertTrue(any(.7 <= t < .8 for t in steering_times))
+        self.assertLess(max(steering_times), .8)
+        self.assertLess(run.elapsed, 4.)
+        run.flick.assert_not_called()
+        self.assertFalse(any(rect.width == 1100 and rect.height < 230 for _, rect in run.grabs))
+
+    def test_short_lock_recovers_from_either_side_and_keeps_the_original_deadline(self):
+        cfg = Config()
+        cfg.timing.max_reel_seconds = 1.5
+        cfg.chest.enabled = False
+        full = reel_image(grey=True, dim=False, fill=.97)
+        for hidden in (slice(None, 555), slice(555, None)):
+            with self.subTest(hidden=hidden):
+                fragment = full.copy()
+                fragment[:, hidden] = (135, 90, 55)
+                run = self._play_reel(cfg, lambda t, _r, _e: fragment if t < .22 else full,
+                                      origin=(-1920, 32))
+                self.assertFalse(run.finished)  # still a live fight at the configured cap
+                self.assertLess(run.elapsed, 1.7)
+                probes = [t for t, r in run.grabs if r.width == 1100 and r.height < 230]
+                self.assertEqual(len(probes), 2)
+                self.assertGreater(probes[1] - probes[0], .3)
+                self.assertTrue(any(430 < r.width < 480 for t, r in run.grabs if t < probes[0]))
+                self.assertTrue(any(895 <= r.width <= 905 for t, r in run.grabs if t > probes[1]))
+                run.flick.assert_not_called()
+
+    def test_short_lock_can_recover_after_the_opening_if_the_fish_leaves_its_crop(self):
+        cfg = Config()
+        cfg.timing.max_reel_seconds = 3.
+        full = reel_image(grey=True, dim=False, fill=.97)
+        short = full.copy()
+        short[:, :555] = (135, 90, 55)
+        short[73:127, 720:790] = (133, 153, 16)
+        run = self._play_reel(cfg, lambda t, _r, _e: short if t < 1.75 else full)
+        corrected_at = next(t for t, r in run.grabs if 895 <= r.width <= 905)
+        self.assertGreater(corrected_at, 1.75)
+        self.assertLess(corrected_at, 2.8)
+
+    def test_unconfirmed_or_misaligned_wider_readings_cannot_change_a_short_lock(self):
+        cfg = Config()
+        cfg.timing.max_reel_seconds = 1.6
+        full = reel_image(grey=True, dim=False, fill=.97)
+        short = full.copy()
+        short[:, :555] = (135, 90, 55)
+        different_ends = full.copy()
+        different_ends[:, 920:] = (135, 90, 55)
+        alternating = full.copy()
+        alternating[:, :220] = (135, 90, 55)
+        for case, second in (("different row", np.roll(full, 20, axis=0)),
+                             ("neither end aligns", different_ends),
+                             ("inconsistent widths", alternating)):
+            with self.subTest(case=case):
+                probes = []
+
+                def scene(now, rect, _engine):
+                    if rect.width == 1100 and rect.height < 230:
+                        probes.append(now)
+                        return full if len(probes) % 2 else second
+                    return short
+
+                run = self._play_reel(cfg, scene)
+                self.assertGreaterEqual(len(probes), 2)
+                self.assertEqual(run.engine.controller.reset.call_count, 1)
+
+    def test_width_correction_preserves_an_active_chest_in_screen_coordinates(self):
+        cfg = Config()
+        cfg.timing.max_reel_seconds = 1.9
+        cfg.chest.hold = .95
+        full = reel_image(grey=True, dim=False, fill=.97)
+        full[73:127, 480:550] = (89, 89, 89)
+        full[73:127, 720:790] = (133, 153, 16)
+        full[73:127, 575:625] = (30, 155, 220)
+        short = full.copy()
+        short[:, :555] = (135, 90, 55)
+        run = self._play_reel(cfg, lambda t, _r, _e: short if t < .22 else full)
+        corrected_at = next(t for t, r in run.grabs if 895 <= r.width <= 905)
+        # The same chest is near the left end of the short crop but slightly
+        # right of center on the full track. It must only be chased once.
+        steps = [call.args for call in run.engine.controller.step.call_args_list]
+        self.assertTrue(any(target < .13 for t, _, target, *_ in steps if t < corrected_at))
+        self.assertTrue(any(abs(target - .555) < .01 for t, _, target, *_ in steps if t >= corrected_at))
+        messages = [call.args[0] for call in run.engine.log.call_args_list]
+        self.assertEqual(sum('[chest] grabbing' in msg for msg in messages), 1)
+
+    def test_stop_during_a_width_probe_releases_input(self):
+        cfg = Config()
+        short = reel_image(grey=True, dim=False)
+        short[:, :555] = (135, 90, 55)
+
+        def scene(_now, rect, engine):
+            if rect.width == 1100 and rect.height < 230:
+                engine._stop = True
+            return short
+
+        run = self._play_reel(cfg, scene)
+        self.assertFalse(run.finished)
+        self.assertTrue(run.engine._stop)
+        self.assertEqual(run.engine.controller.reset.call_count, 1)
+        self.assertLess(run.elapsed, .6)
+        run.flick.assert_not_called()
 
 
 if __name__ == '__main__':
