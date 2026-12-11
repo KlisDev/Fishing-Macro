@@ -1526,7 +1526,7 @@ class Calibrator(ctk.CTkToplevel):
                 guide = {
                     "purpose": "Read the centered choices on the Fisherman's Legacy menu.",
                     "do": "Open the main dialogue and include all four buttons. Leave a small margin around their outside edges.",
-                    "avoid": "Keep the speech panel to the left outside the box. The empty middle slots on the bait page are normal.",
+                    "avoid": "Keep the speech panel, rod name and Mastery text outside the box. Empty middle slots on the bait page are normal.",
                     "check": "Check menu on screenshot should mark all four main choices, three in Shop or two on the bait page.",
                 }
             elif key in ("learn", "learn_click") and self.cfg.ui_layout == "legacy":

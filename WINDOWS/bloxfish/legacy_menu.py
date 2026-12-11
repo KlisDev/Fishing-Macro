@@ -18,7 +18,7 @@ class IncompleteLegacyMenu(ValueError):
     """Button edges are visible, but their choices cannot yet be read."""
 
 
-def _panel_edges(gray, cx, cy, pitch):
+def _panel_edges(gray, cx, cy, pitch, *, textless=False):
     """Require panel borders behind the label. White scenery alone is insufficient."""
     h, w = gray.shape
     delta = max(1, round(.04 * pitch))
@@ -36,10 +36,47 @@ def _panel_edges(gray, cx, cy, pitch):
         change = sign * (plane[lo-delta:hi-delta, span] - plane[lo+delta:hi+delta, span])
         return change.size > 0 and np.any(np.mean(change > 5, axis=1) >= .52)
 
-    horizontal = (edge(0, cy - .49 * pitch, xs, 1)
-                  or edge(0, cy + .49 * pitch, xs, -1))
-    return horizontal and (edge(1, cx - 2.26 * pitch, ys, 1)
-                           or edge(1, cx + 2.26 * pitch, ys, -1))
+    top = edge(0, cy - .49 * pitch, xs, 1)
+    bottom = edge(0, cy + .49 * pitch, xs, -1)
+    if not (top or bottom):
+        return False
+    left = edge(1, cx - 2.26 * pitch, ys, 1)
+    right = edge(1, cx + 2.26 * pitch, ys, -1)
+    # A wave crossing a post can form a single corner. For an otherwise
+    # blank slot in an absence check, look for a third side of the rectangle.
+    if textless:
+        return (top and bottom and (left or right)) or (left and right)
+    return left or right
+
+
+def legacy_column_clear(image, root, rows) -> bool:
+    """Can two generic HUD rows be ruled out using this run's settled root?
+
+    All points are crop-relative. Only test absence. A previous location must
+    never supply a click target or identify the currently visible page.
+    """
+    if len(root) != 4 or len(rows) != 2:
+        return False
+    cx, top = root[0]
+    bottom = root[-1][1]
+    pitch = (bottom - top) / 3
+    # Actual buttons extend 2.26 pitches either side and half a pitch
+    # vertically. Both marks must be entirely on one side of a padded stack.
+    xs, ys = zip(*rows)
+    if not (max(xs) < cx - 2.6 * pitch or min(xs) > cx + 2.6 * pitch
+            or max(ys) < top - .8 * pitch or min(ys) > bottom + .8 * pitch):
+        return False
+    # The generic reader can prefer a pair of HUD labels to a single
+    # remaining choice. Veto partial buttons or label ink in any slot.
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY).astype(np.int16)
+    white = cv2.inRange(image, (185,) * 3, (255,) * 3)
+    for x, y in root:
+        center = white[max(0, round(y - .48 * pitch)):round(y + .48 * pitch),
+                       max(0, round(x - 1.5 * pitch)):round(x + 1.5 * pitch)]
+        if (np.count_nonzero(center.any(axis=0)) >= .75 * pitch
+                or _panel_edges(gray, x, y, pitch, textless=not center.any())):
+            return False
+    return True
 
 
 def find_legacy_menu(image: np.ndarray, *, strict: bool = False) -> LegacyMenu | None:

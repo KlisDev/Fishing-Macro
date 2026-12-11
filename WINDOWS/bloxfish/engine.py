@@ -198,6 +198,7 @@ class FishingEngine:
         self._fish_tpl = self._load_fish_template()
         self._zt_fallback = self._zt_warned = self._clip_warned = False
         self._zone_w_ref = None
+        self._legacy_root = None
         shop_mod._clear_menu_page_witness(self)
         return found
 
@@ -1232,6 +1233,8 @@ class FishingEngine:
         # pushed fishing position, and shift lock is then restored for casts.
         self._at_npc = uses_npc
         self._npc_repositioned = False
+        self._legacy_root = None
+        shop_mod._clear_menu_page_witness(self)
         self._shift_lock = False
         self._shift_lock_verified = False
         # The checklist requires starting with the rod equipped; the shop stows

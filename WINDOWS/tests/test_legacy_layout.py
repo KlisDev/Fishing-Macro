@@ -39,7 +39,127 @@ def replay(name):
     return engine
 
 
+def with_rod_hud(image):
+    """Roomy calibration that also includes two complete ability labels."""
+    frame = np.full((445, 525, 3), (180, 128, 62), dtype=np.uint8)
+    frame[:282, :315] = image
+    frame[305:, 305:] = 30
+    for label, y in (("Mastery 100", 350), ("Treasure Rod", 415)):
+        cv2.putText(frame, label, (332, y), cv2.FONT_HERSHEY_SIMPLEX,
+                    .78, (255, 255, 255), 2, cv2.LINE_AA)
+    return frame
+
+
+def wide_replay():
+    engine = replay("menu")
+    engine.screen.image = with_rod_hud(capture("menu"))
+    engine.window = Rect(0, 0, 525, 445)
+    return engine
+
+
 class MenuReplayTests(unittest.TestCase):
+    def test_legacy_exit_and_later_sale_with_two_unrelated_hud_rows(self):
+        engine = wide_replay()
+        closed = with_rod_hud(capture("water"))
+        self.assertEqual(len(shop.find_falling_menu_buttons(closed)), 2)
+        # One Nevermind, then Interact / Shop / Sell Fish / Confirm.
+        pages = iter(("water", "menu", "shop", "confirm", "water"))
+        def click(*_):
+            engine.screen.image = with_rod_hud(capture(next(pages)))
+        engine.mouse.click_at.side_effect = click
+        with clock_for(engine), mock.patch.object(shop, "wait_popup_clear"), \
+                mock.patch.object(shop, "set_rod"), mock.patch.object(shop, "set_shift_lock"):
+            self.assertTrue(shop.leave_dialogue(engine))
+            engine.mouse.click_at.assert_called_once()
+            self.assertTrue(shop.sell(engine))
+        self.assertEqual(engine.mouse.click_at.call_count, 5)
+        engine.keyboard.tap.assert_not_called()
+
+    def test_blank_corner_is_not_a_panel_but_partial_button_still_blocks_exit(self):
+        engine = wide_replay()
+        with clock_for(engine):
+            self.assertTrue(shop.wait_for_menu_page(engine, "root", 1))
+            # A dark area extending to the crop boundary forms one corner
+            # of the first slot. Two HUD labels sit far below and to the right.
+            frame = with_rod_hud(np.full_like(capture("water"), 130))
+            frame[27:305, 26:] = 60
+            engine.screen.image = frame
+            self.assertIsNone(shop._menu_page_signature(engine))
+            self.assertTrue(shop._wait_dialogue_closed(engine, .6))
+            # A third edge closes the lower side of the blank button.
+            frame[85:285] = 130
+            self.assertFalse(shop._wait_dialogue_closed(engine, .6))
+            # Even without edges, a single remaining label blocks the HUD exception.
+            frame[:285] = 130
+            cv2.putText(frame, "Shop", (115, 67), cv2.FONT_HERSHEY_SIMPLEX,
+                        .9, (255, 255, 255), 2, cv2.LINE_AA)
+            self.assertFalse(shop._wait_dialogue_closed(engine, .6))
+        engine.mouse.click_at.assert_not_called()
+        engine.keyboard.tap.assert_not_called()
+
+    def test_hud_does_not_override_unreadable_buttons_or_missing_geometry(self):
+        engine = wide_replay()
+        engine.screen.image = with_rod_hud(capture("water"))
+        with clock_for(engine), mock.patch.object(shop, "wait_popup_clear"):
+            self.assertFalse(shop.open_npc_dialogue(engine))
+            engine.screen.image = with_rod_hud(capture("menu"))
+            self.assertTrue(shop.wait_for_menu_page(engine, "root", 1))
+            for name in ("menu", "transition"):
+                engine.screen.image = with_rod_hud(capture(name))
+                self.assertFalse(shop._wait_dialogue_closed(engine, .6))
+            # Generic rows inside the learned column still block closure.
+            engine.screen.image[:350, :420] = root_menu(rows=2)
+            engine.screen.image[350:] = 130
+            self.assertEqual(len(shop.find_falling_menu_buttons(engine.screen.image)), 2)
+            self.assertFalse(shop._wait_dialogue_closed(engine, .6))
+            engine.screen.image = with_rod_hud(capture("water"))
+            engine.cfg.shop.menu_right = .98
+            self.assertFalse(shop._wait_dialogue_closed(engine, .6))
+            engine.cfg.shop.menu_right = 1
+            engine.screen.grab = mock.Mock(return_value=capture("water"))
+            self.assertFalse(shop._wait_dialogue_closed(engine, .6))
+            engine.screen.grab = mock.Mock(side_effect=OSError("capture failed"))
+            self.assertFalse(shop._wait_dialogue_closed(engine, .6))
+        engine.mouse.click_at.assert_not_called()
+        engine.keyboard.tap.assert_not_called()
+
+    def test_transient_generic_rows_before_interact_require_sustained_clear_frames(self):
+        engine = wide_replay()
+        grab = engine.screen.grab
+        times = []
+        def observe(rect):
+            times.append(engine.clock.now)
+            if not engine.mouse.click_at.called and len(times) in (1, 3):
+                return with_rod_hud(capture("water"))
+            return grab(rect)
+        engine.screen.image = np.zeros_like(engine.screen.image)
+        engine.screen.grab = observe
+        def click(*_):
+            self.assertGreaterEqual(times[-1] - times[3], .24)
+            engine.screen.image = with_rod_hud(capture("menu"))
+        engine.mouse.click_at.side_effect = click
+        with clock_for(engine), mock.patch.object(shop, "wait_popup_clear"), \
+                mock.patch.object(shop, "set_rod"), mock.patch.object(shop, "set_shift_lock"):
+            self.assertTrue(shop.open_npc_dialogue(engine))
+        engine.mouse.click_at.assert_called_once()
+        engine.keyboard.tap.assert_not_called()
+
+    def test_unconfirmed_preflight_never_clicks_through_capture_loss_or_cancellation(self):
+        for failure in ("lost", "stopped"):
+            with self.subTest(failure=failure):
+                engine = wide_replay()
+                def grab(rect):
+                    if engine.clock.now == 0:
+                        return with_rod_hud(capture("water"))
+                    raise OSError("capture failed")
+                engine.screen.grab = grab
+                if failure == "stopped":
+                    engine._alive = lambda: engine.clock.now < .05
+                with clock_for(engine), mock.patch.object(shop, "wait_popup_clear"):
+                    self.assertFalse(shop.open_npc_dialogue(engine))
+                engine.mouse.click_at.assert_not_called()
+                engine.keyboard.tap.assert_not_called()
+
     def test_slot_occupancy_and_click_points_at_three_scales(self):
         for name, slots in {
                 "menu": (0, 1, 2, 3), "root_hover": (0, 1, 2, 3), "root_wide": (0, 1, 2, 3),
@@ -90,7 +210,8 @@ class MenuReplayTests(unittest.TestCase):
 
         def grab_transition(rect):
             if engine.clock.now >= show_shop_at:
-                engine.screen.image = capture("shop")
+                engine.screen.image = np.zeros_like(engine.screen.image)
+                engine.screen.image[:282, :315] = capture("shop")
             return grab(rect)
 
         engine.screen.grab = grab_transition

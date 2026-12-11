@@ -53,7 +53,7 @@ import time
 from collections.abc import Callable
 
 from .capture import Rect
-from .legacy_menu import IncompleteLegacyMenu, find_legacy_menu
+from .legacy_menu import IncompleteLegacyMenu, find_legacy_menu, legacy_column_clear
 from .routes import npc_route_enabled
 from .debug import DEBUG
 from .inputs import SC_LSHIFT, SC_S, digit_scan
@@ -69,6 +69,10 @@ class ShopError(RuntimeError):
 
 class MenuLayoutMismatch(ShopError):
     """The screenshot positively matches the other Fisherman layout."""
+
+
+class UnconfirmedLegacyRows(ShopError):
+    """Only the generic text finder saw rows, with no verified Legacy buttons."""
 
 
 # Keep this as data rather than relying on "top" and "second" comments at
@@ -167,7 +171,7 @@ def _coherent_menu_stack(buttons: list[tuple[int, int]], roi: Rect) -> list[tupl
     return ordered
 
 
-def menu_rows_for_layout(image, roi: Rect, layout: str) -> list[tuple[int, int]]:
+def menu_rows_for_layout(image, roi: Rect, layout: str, *, legacy_root=()) -> list[tuple[int, int]]:
     """Read one original screenshot crop. Return desktop points without sending input."""
     try:
         legacy = find_legacy_menu(image, strict=layout == "legacy")
@@ -182,16 +186,20 @@ def menu_rows_for_layout(image, roi: Rect, layout: str) -> list[tuple[int, int]]
             for button in find_falling_menu_buttons(image)]
     rows = _coherent_menu_stack(rows, roi) if interaction_safety_guard() else rows
     if layout == "legacy" and rows:
-        # The generic row finder also accepts plain text and scenery with
-        # dark backing. Its row count cannot prove the presence of New icons.
-        # Treat the frame as uncertain and allow the Legacy reader to see a
-        # settled page on a later frame. No click or movement is authorized.
-        raise ShopError("Menu rows are visible but the Legacy layout is unconfirmed. "
-                        "Include the entire choice column and its button edges.")
+        # A wide crop can include both complete labels of the rod HUD.
+        # Keep the full crop for page recognition, even after learning the
+        # fixed column. Only absence checks may discount unrelated labels.
+        local = [(x - roi.left, y - roi.top) for x, y in rows]
+        if legacy_column_clear(image, legacy_root, local):
+            DEBUG.event("menu", "outside verified Legacy column", rows=local)
+            return []
+        DEBUG.event("menu", "unconfirmed Legacy rows", rows=local, crop=(roi.width, roi.height))
+        raise UnconfirmedLegacyRows("Menu rows are visible but the Legacy layout is unconfirmed. "
+                                    "Include the entire choice column and its button edges.")
     return rows
 
 
-def _falling_menu_buttons(engine, *, strict: bool = False):
+def _falling_menu_buttons(engine, *, strict: bool = False, check_clear: bool = False):
     """Find the live stack inside its calibrated full-page envelope.
 
     The menu area scopes live detection as well as the older fixed fallback:
@@ -201,7 +209,15 @@ def _falling_menu_buttons(engine, *, strict: bool = False):
     """
     try:
         roi = _menu_roi(engine)
-        return menu_rows_for_layout(engine.screen.grab(roi), roi, engine.cfg.ui_layout)
+        image = engine.screen.grab(roi)
+        root = ()
+        if strict and engine.cfg.ui_layout == "legacy":
+            if image.shape[:2] != (roi.height, roi.width):
+                raise ShopError("Incomplete Legacy menu capture")
+            known = getattr(engine, "_legacy_root", None)
+            if check_clear and known and known[:2] == (engine.window, roi):
+                root = known[2]
+        return menu_rows_for_layout(image, roi, engine.cfg.ui_layout, legacy_root=root)
     except MenuLayoutMismatch as exc:
         if engine._alive():
             engine.log(f"[shop] {exc}")
@@ -677,6 +693,8 @@ def _menu_page_signature(engine) -> tuple | None:
     """
     try:
         buttons = _falling_menu_buttons(engine, strict=True)
+    except UnconfirmedLegacyRows:
+        return None  # The reader already logged the tentative row locations.
     except Exception as exc:
         DEBUG.event("menu", "observation unavailable", error=str(exc))
         return None
@@ -771,6 +789,11 @@ def wait_for_menu_page(engine, page: str, timeout: float, *,
                 stable_since = now
             elif stable_since is not None and now - stable_since >= settle:
                 engine._menu_page_witness = (page, signature)
+                if engine.cfg.ui_layout == "legacy" and page == "root":
+                    roi = _menu_roi(engine)
+                    points = tuple((x - roi.left, y - roi.top) for x, y in signature)
+                    engine._legacy_root = (engine.window, roi, points)
+                    DEBUG.event("menu", "settled Legacy root", slots=points, crop=(roi.width, roi.height))
                 return True
             if stable_since is not None:
                 longest_stable = max(longest_stable, now - stable_since)
@@ -813,23 +836,21 @@ def open_npc_dialogue(engine) -> bool:
     # On every supported runtime, a visible menu is a hard no-movement
     # boundary: prove its root page and reuse it, or fail safely without an
     # Interact click or an S tap.
-    visible = False
+    blocked = False
     if interaction_safety_guard():
         if engine.cfg.ui_layout == "legacy":
-            # A partly visible page also blocks Interact and movement.
-            signature = _menu_page_signature(engine)
-            visible = signature != ()
+            blocked = not _wait_dialogue_closed(engine, cfg.nevermind_retry, before_interact=True)
         else:
-            visible = in_dialogue(engine)
-    if visible and engine._alive():
-        log("[shop] dialogue already visible — no Interact click or S movement")
+            blocked = in_dialogue(engine)
+    if blocked and engine._alive():
+        log("[shop] checking for an open menu - no Interact click or S movement")
         if wait_for_menu_page(engine, "root", cfg.root_menu_timeout):
             set_shift_lock(engine, False)
             engine._at_npc = True
             engine._npc_repositioned = True
             return True
-        log("[shop] dialogue is visible but root rows are not confirmed — "
-            "not moving; check the NPC menu search area")
+        log("[shop] could not verify the root menu - keep all four button edges "
+            "inside the NPC menu area and leave unrelated HUD text outside")
         return False
 
     if not engine._alive():
@@ -958,7 +979,7 @@ def sell(engine, *, stay_at_npc: bool = False) -> bool:
     if not open_npc_dialogue(engine):
         if not engine._alive():
             return False
-        return fail("NPC dialogue never opened")
+        return fail("could not verify the NPC root menu")
 
     # The root has four rows, Shop has three, then Confirm has two. Count the
     # live stack after each named transition; a row's former Y coordinate is
@@ -1051,25 +1072,43 @@ def _click_until(engine, click, done, tries: int = 6, wait: float = 1.2) -> bool
     return done()
 
 
-def _wait_dialogue_closed(engine, timeout: float) -> bool:
-    """Require sustained, successfully captured absence after an exit click."""
+def _wait_dialogue_closed(engine, timeout: float, *, before_interact: bool = False) -> bool:
+    """Require sustained absence after an exit or an uncertain Legacy preflight.
+
+    An initially empty preflight needs no retry. After a generic text match,
+    require fresh clear frames. A real page, partial button or capture failure
+    in preflight goes straight to the no-movement root check.
+    """
     deadline = time.perf_counter() + timeout
     absent_since = None
     poll = max(.03, engine.cfg.shop.poll)
-    while time.perf_counter() < deadline:
+    first = before_interact
+    while first or time.perf_counter() < deadline:
         if not engine._alive():
             return False
-        signature = _menu_page_signature(engine)
+        try:
+            buttons = _falling_menu_buttons(engine, strict=True, check_clear=not first)
+        except UnconfirmedLegacyRows:
+            buttons = None
+        except Exception as exc:
+            DEBUG.event("menu", "observation unavailable", error=str(exc))
+            if before_interact:
+                return False
+            buttons = None
+        if before_interact and buttons:
+            return False
         now = time.perf_counter()
-        if signature == ():
+        if buttons == []:
+            if first:
+                return True
             if absent_since is None:
                 absent_since = now
             elif now - absent_since >= .24:
                 _clear_menu_page_witness(engine)
                 return True
         else:
-            # None is a failed capture, never evidence that the menu closed.
             absent_since = None
+        first = False
         time.sleep(poll)
     return False
 
@@ -1244,9 +1283,8 @@ def buy(engine, amount: int, first_time: bool = False) -> bool:
     if not open_npc_dialogue(engine):
         if not engine._alive():
             return False
-        return fail("NPC dialogue never opened — either you are out of "
-                    "interaction range, or the menu box needs calibrating "
-                    "(easy_run.py -> Calibrate controls -> shop.menu)")
+        return fail("could not verify the NPC root menu. Check interaction range "
+                    "and the NPC menu search area in Calibrate controls.")
 
     # They all happen to occupy visible row zero, but their *roles* change as
     # the page falls. Verify 4 -> 3 -> 2 before taking Basic Bait into CRAFT;
