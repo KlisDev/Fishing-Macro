@@ -10,7 +10,10 @@ The detector, Update 30 NPC logic, safety watchdog, calibration workflow, and
 all four GUI pages are shared with the Windows build; Linux replaces only the
 window, focus, input, runtime-profile, and F8-overlay layers.
 
-## Shared core in 1.8.3.2
+## Shared core in 1.8.3.3
+
+The shared Legacy menu check reduces false detections when the rod name
+and Mastery text are visible. You can keep your existing calibration.
 
 The macro can recover during a fight if it initially detects only part of the reel bar.
 
