@@ -1,7 +1,9 @@
 # Fishing Macro
 
-**Version 1.8.3.3** reduces false Legacy menu detections when the rod name
-and Mastery text are visible. You can keep your existing calibration.
+**Version 1.8.3.4** reduces false bite detections from glowing accessories
+such as wings. You can keep your existing calibration.
+
+The Legacy menu check also filters out the rod name and Mastery text.
 
 The macro can recover when it detects only part of the reel bar.
 Choose New or Legacy in calibration. Each layout keeps its

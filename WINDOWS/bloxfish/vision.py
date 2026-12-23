@@ -851,15 +851,15 @@ def find_bite_marker(img: np.ndarray, colors: Colors, det: Detection,
     h, w = img.shape[:2]
     hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
     H, S, V = hsv[:, :, 0], hsv[:, :, 1], hsv[:, :, 2]
-    mask = ((H >= colors.bite_hue_lo) & (H <= colors.bite_hue_hi)
+    pink = ((H >= colors.bite_hue_lo) & (H <= colors.bite_hue_hi)
             & (S >= colors.bite_sat_min) & (V >= colors.bite_val_min)).astype(np.uint8)
 
     # Close small gaps so the ring + "!" become one solid blob, without merging
     # distant specks (kernel stays small, ~0.4% of the search width).
     k = max(3, int(round(w * det.bite_close_frac))) | 1
-    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((k, k), np.uint8))
+    mask = cv2.morphologyEx(pink, cv2.MORPH_CLOSE, np.ones((k, k), np.uint8))
 
-    n, _lbl, stats, _cent = cv2.connectedComponentsWithStats(mask, 8)
+    n, labels, stats, _cent = cv2.connectedComponentsWithStats(mask, 8)
     area_floor = det.bite_min_area_frac * (w * h)
 
     min_dim = det.bite_max_dim_frac * w   # larger side must clear this
@@ -876,8 +876,14 @@ def find_bite_marker(img: np.ndarray, colors: Colors, det: Detection,
         aspect = bw / max(1, bh)
         if not (det.bite_aspect_lo < aspect < det.bite_aspect_hi):
             continue
-        # The ring+! fills a good chunk of its bounding box; specks/streaks do not.
-        if area / max(1, bw * bh) < det.bite_fill_min:
+        # Closing can join scattered pixels along a wing into a wide streak.
+        # For these shapes only, count the original pink pixels of this
+        # component. Keep gap repair for the upright ! and its round ring.
+        fill_area = area
+        if bw >= 2 * bh:
+            box = np.s_[y:y + bh, x:x + bw]
+            fill_area = np.count_nonzero(pink[box] & (labels[box] == i))
+        if fill_area / (bw * bh) < det.bite_fill_min:
             continue
         if best is None or area > best.area:
             best = BiteMarker(ox + x, oy + y, bw, bh, area)

@@ -10,7 +10,10 @@ The detector, Update 30 NPC logic, safety watchdog, calibration workflow, and
 all four GUI pages are shared with the Windows build; Linux replaces only the
 window, focus, input, runtime-profile, and F8-overlay layers.
 
-## Shared core in 1.8.3.3
+## Shared core in 1.8.3.4
+
+The bite detector now rejects wide, scattered streaks of color that can
+appear along glowing accessories and trigger an early click.
 
 The shared Legacy menu check reduces false detections when the rod name
 and Mastery text are visible. You can keep your existing calibration.
