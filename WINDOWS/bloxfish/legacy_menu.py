@@ -113,7 +113,10 @@ def find_legacy_menu(image: np.ndarray, *, strict: bool = False) -> LegacyMenu |
 def _read_slots(image, gray, scale, cutoff):
     h, w = gray.shape
     white = cv2.inRange(image, (cutoff,) * 3, (255, 255, 255))
-    join = max(5, min(33, h // 14)) | 1
+    # The crop spans four slots. The gap between words in "Sell Fish"
+    # or "Basic Bait" can measure a third of the slot height.
+    # The 540px image height limit bounds this horizontal kernel at 45px.
+    join = max(5, round(h / 12)) | 1
     words = cv2.morphologyEx(white, cv2.MORPH_CLOSE, np.ones((3, join), np.uint8))
     contours, _ = cv2.findContours(words, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     labels = []

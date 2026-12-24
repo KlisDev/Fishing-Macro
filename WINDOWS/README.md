@@ -1,9 +1,12 @@
 # Fishing Macro
 
-**Version 1.8.3.4** reduces false bite detections from glowing accessories
-such as wings. You can keep your existing calibration.
+**Version 1.8.3.5** fixes a Legacy menu detection problem that could stop
+bait restocking after the macro clicked Shop. It now reads **Sell Fish**
+and **Basic Bait** more reliably across screen sizes and calibration boxes.
+You can keep your existing calibration.
 
-The Legacy menu check also filters out the rod name and Mastery text.
+The bite detector filters out false signals from glowing accessories such
+as wings. The Legacy menu check also filters out the rod name and Mastery text.
 
 The macro can recover when it detects only part of the reel bar.
 Choose New or Legacy in calibration. Each layout keeps its

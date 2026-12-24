@@ -987,7 +987,7 @@ def sell(engine, *, stay_at_npc: bool = False) -> bool:
     if not _click_menu_action_until(
             engine, "root", "shop", done=lambda: menu_items(engine) == 3,
             tries=4, wait=s.after_click + 0.6, next_page="shop"):
-        return fail("Shop page never appeared")
+        return fail("Could not verify the Shop page")
     sale_page = getattr(engine, "_menu_page_witness", None)
     if not _click_menu_action_until(
             engine, "shop", "sell_fish", done=lambda: menu_items(engine) == 2,
@@ -1292,7 +1292,7 @@ def buy(engine, amount: int, first_time: bool = False) -> bool:
     if not _click_menu_action_until(
             engine, "root", "shop", done=lambda: menu_items(engine) == 3,
             tries=4, wait=cfg.after_click + 0.6, next_page="shop"):
-        return fail("Shop page never appeared")
+        return fail("Could not verify the Shop page")
     if not _click_menu_action_until(
             engine, "shop", "buy_bait", done=lambda: menu_items(engine) == 2,
             tries=4, wait=cfg.after_click + 0.6, next_page="bait"):

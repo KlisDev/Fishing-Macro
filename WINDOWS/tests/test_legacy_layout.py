@@ -179,6 +179,56 @@ class MenuReplayTests(unittest.TestCase):
                         self.assertLess(abs(x - (offset.left + scale*cx)), max(4, scale*8))
                         self.assertLess(abs(y - (offset.top + scale*(cy + 59*slot))), max(4, scale*8))
 
+    def test_tight_legacy_menu_reaches_buy_bait_without_clicking_sell(self):
+        # #73: all four button outlines fit, but taking 16px off each end
+        # splits "Sell Fish" into two words while the root still reads fine.
+        engine = replay("menu")
+        engine.cfg.shop.menu_top = 16 / 282
+        engine.cfg.shop.menu_bottom = 266 / 282
+        clicks = []
+        pages = iter(("shop", "bait"))
+
+        def click(x, y):
+            clicks.append((x, y))
+            engine.screen.image = capture(next(pages))
+
+        engine.mouse.click_at.side_effect = click
+        with clock_for(engine):
+            for source, action, destination in (("root", "shop", "shop"),
+                                                ("shop", "buy_bait", "bait")):
+                self.assertTrue(shop._click_menu_action_until(
+                    engine, source, action, done=lambda: False, tries=2,
+                    wait=1, next_page=destination))
+        self.assertEqual(len(clicks), 2)
+        for x, y in clicks:
+            self.assertLess(abs(x - 158), 8)
+            self.assertLess(abs(y - 55), 8)
+        engine.keyboard.tap.assert_not_called()
+
+    def test_legacy_split_words_across_scales(self):
+        for name, slots in (("menu", (0, 1, 2, 3)), ("shop", (0, 1, 3)),
+                            ("bait_clear", (0, 3))):
+            for scale in (.58, .69, 1.85, 1.91, 2):
+                with self.subTest(name=name, scale=scale):
+                    image = cv2.resize(capture(name), None, fx=scale, fy=scale,
+                                       interpolation=cv2.INTER_AREA if scale < 1 else cv2.INTER_LINEAR)
+                    found = find_legacy_menu(image)
+                    self.assertEqual(found.slots if found else (), slots)
+
+    def test_unrelated_words_cannot_prove_a_legacy_shop_page(self):
+        engine = replay("shop")
+        # Move the words apart, retaining both labels and the actual panel.
+        frame = engine.screen.image
+        original = frame.copy()
+        frame[93:134, 68:250] = original[93:134, 40:41]
+        frame[93:134, 69:139] = original[93:134, 78:148]
+        frame[93:134, 170:247] = original[93:134, 161:238]
+        with clock_for(engine):
+            self.assertIsNone(shop._menu_page_signature(engine))
+            self.assertFalse(shop.wait_for_menu_page(engine, "shop", .5))
+            self.assertFalse(shop.click_menu_action(engine, "shop", "buy_bait"))
+        engine.mouse.click_at.assert_not_called()
+
     def test_confirmed_legacy_in_new_mode_stops_before_any_input(self):
         engine = make_engine(capture("menu"))
         engine.stop = mock.Mock()
