@@ -1,4 +1,6 @@
 """Issue #55: separate the Craft button from the NPC's yellow name banner."""
+from pathlib import Path
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest import mock
@@ -58,6 +60,28 @@ class CraftButtonDetectionTests(unittest.TestCase):
 
 
 class MenuSettleBudgetTests(unittest.TestCase):
+    def test_unavailable_menu_explains_missing_evidence_without_clicking(self):
+        engine = make_engine(root_menu())
+        engine.cfg.select_layout("legacy")
+        for error, hint in (
+            (shop.UnconfirmedLegacyRows("Legacy layout is unconfirmed"), "Legacy layout is unconfirmed"),
+            (shop.ShopError("Some Legacy choices are unreadable"), "Some Legacy choices are unreadable"),
+            (OSError("private capture details"), "image read failed (OSError)"),
+        ):
+            with self.subTest(error=error), clock_for(engine), mock.patch.object(
+                    shop, "_falling_menu_buttons", side_effect=error):
+                seen = [False]
+                self.assertFalse(shop.wait_for_menu_page(engine, "shop", .4, saw_dialogue=seen))
+                self.assertTrue(seen[0])
+                line = engine.log.call_args.args[0]
+                self.assertIn("observed unavailable", line)
+                self.assertIn(hint, line)
+                self.assertNotIn("private capture details", line)
+                engine.mouse.click_at.assert_not_called()
+        with clock_for(engine), mock.patch.object(shop, "_falling_menu_buttons", return_value=[]):
+            self.assertFalse(shop.wait_for_menu_page(engine, "bait", .4))
+            self.assertNotIn("OSError", engine.log.call_args.args[0])
+
     def test_menu_arriving_near_render_deadline_gets_full_settle_time(self):
         engine=make_engine(root_menu())
         engine.cfg.shop.menu_page_settle=.65
@@ -132,7 +156,8 @@ class PurchaseRejectionTests(unittest.TestCase):
 
 
 class RestockRouteTests(unittest.TestCase):
-    def run_restock(self, *, cancel_quantity=False, fail_exit=False):
+    def run_restock(self, *, cancel_quantity=False, fail_exit=False, amount=90,
+                    after_plus=None, lose_craft=False):
         def npc_page(labels):
             image=page(labels)
             # The real name banner is long/thin and sits inside the calibrated
@@ -149,7 +174,10 @@ class RestockRouteTests(unittest.TestCase):
         }
         engine=make_engine(images['root'])
         engine.cfg.shop.npc='fisherman'
-        engine.cfg.shop.bait_per_purchase=90
+        engine.cfg.shop.bait_per_purchase=amount
+        if after_plus is not None:
+            engine.cfg.shop.after_plus=after_plus
+        engine.craft_times=[]
         engine.bait_count=1
         engine.stats=SimpleNamespace(purchases=0)
         engine._note_response=mock.Mock()
@@ -163,11 +191,15 @@ class RestockRouteTests(unittest.TestCase):
         def clicked(x,y):
             current=state[0]
             if current=='craft':
+                engine.craft_times.append(engine.clock.now)
                 self.assertIn((x,y),(plus,confirm))
                 if (x,y)==plus:
                     actions.append('plus')
                     if cancel_quantity:
                         alive[0]=False
+                    if lose_craft:
+                        state[0]='closed'
+                        engine.screen.image=images['closed']
                     return
                 actions.append('craft')
                 dest='shop' if fail_exit else 'bait'
@@ -187,6 +219,8 @@ class RestockRouteTests(unittest.TestCase):
                 actions.append(current)
             state[0]=dest
             engine.screen.image=images[dest]
+            if dest=='craft':
+                engine.craft_times.append(engine.clock.now)
         engine.mouse.click_at.side_effect=clicked
         with clock_for(engine),mock.patch.object(shop,'enter_fishing_stance',return_value=True):
             FishingEngine._buy_bait(engine)
@@ -199,6 +233,36 @@ class RestockRouteTests(unittest.TestCase):
         self.assertEqual(engine.bait_count,91)
         self.assertEqual(engine.stats.purchases,1)
         engine.stop.assert_not_called()
+        # Craft opens, eight increments, then confirmation.
+        self.assertEqual(len(engine.craft_times), 10)
+        for start, end in zip(engine.craft_times, engine.craft_times[1:]):
+            self.assertAlmostEqual(end - start, .60)
+
+    def test_single_batch_skips_quantity_wait_and_plus_clicks(self):
+        engine,state,actions=self.run_restock(amount=10)
+        self.assertEqual(state,'closed')
+        self.assertNotIn('plus', actions)
+        self.assertEqual(engine.craft_times, [engine.craft_times[0]] * 2)
+        self.assertEqual(engine.bait_count,11)
+
+    def test_saved_custom_cooldown_is_honored(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "config.json"
+            cfg = Config()
+            cfg.shop.after_plus = .25
+            cfg.save(path)
+            saved = Config.load(path).shop.after_plus
+        self.assertEqual(saved, .25)
+        engine,_,actions=self.run_restock(amount=30, after_plus=saved)
+        self.assertEqual(actions.count('plus'), 2)
+        self.assertAlmostEqual(engine.craft_times[-1] - engine.craft_times[0], .75)
+
+    def test_craft_disappearing_during_quantity_stops_before_next_click(self):
+        engine,_,actions=self.run_restock(lose_craft=True)
+        self.assertEqual(actions,['root','shop','bait','plus'])
+        self.assertEqual(engine.bait_count,1)
+        self.assertEqual(engine.stats.purchases,0)
+        engine.stop.assert_called_once_with()
 
     def test_cancellation_during_quantity_does_not_send_remaining_plus_or_craft(self):
         engine,state,actions=self.run_restock(cancel_quantity=True)

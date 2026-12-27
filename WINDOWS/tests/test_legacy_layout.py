@@ -286,6 +286,39 @@ class MenuReplayTests(unittest.TestCase):
         engine.mouse.click_at.assert_not_called()
         engine.keyboard.tap.assert_not_called()
 
+    def test_single_batch_stops_at_unreadable_shop_or_incomplete_bait_capture(self):
+        for target, reason, clicks in (("shop", "Legacy choices are unreadable", 1),
+                                       ("bait", "Incomplete Legacy menu capture", 2)):
+            with self.subTest(page=target):
+                engine = replay("menu")
+                engine.cfg.shop.menu_page_settle = .65
+                engine.stop = mock.Mock()
+                engine._alive = lambda: not engine.stop.called
+                pages = iter(("shop", "bait"))
+
+                def click(x, y):
+                    self.assertTrue(35 < y < 75)  # Shop or Buy Bait only
+                    page = next(pages)
+                    image = capture(page)
+                    if page == target:
+                        if page == "shop":
+                            # Obscure Sell Fish while retaining its button outline.
+                            image[95:133, 58:260] = image[95:133, 34:35]
+                        else:
+                            image = image[:-8]
+                    engine.screen.image = image
+
+                engine.mouse.click_at.side_effect = click
+                with clock_for(engine), mock.patch.object(shop, "wait_popup_clear"), \
+                        mock.patch.object(shop, "craft_up", return_value=False), \
+                        mock.patch.object(shop, "set_rod"), mock.patch.object(shop, "set_shift_lock", return_value=True):
+                    self.assertFalse(shop.buy(engine, 10))
+                self.assertEqual(engine.mouse.click_at.call_count, clicks)
+                engine.keyboard.tap.assert_not_called()
+                engine.stop.assert_called_once_with()
+                self.assertTrue(any(f"{target} page not confirmed" in call.args[0]
+                                    and reason in call.args[0] for call in engine.log.call_args_list))
+
     def test_buy_retries_a_dropped_back_and_charges_once(self):
         engine = replay("menu")
         stage = ["menu"]

@@ -10,7 +10,13 @@ The detector, Update 30 NPC logic, safety watchdog, calibration workflow, and
 all four GUI pages are shared with the Windows build; Linux replaces only the
 window, focus, input, runtime-profile, and F8-overlay layers.
 
-## Shared core in 1.8.3.5
+## Shared core in 1.8.3.6
+
+Craft now waits 0.60 seconds by default before the first **+** click
+and after each increment. The macro checks that Craft is still visible
+before each click. Buying 10 skips this delay. Saved custom timings still
+apply. The console also explains when it cannot read Legacy menu choices
+or capture the menu image. See the [restocking guide](../GUIDE.html#faq-purchase-amount).
 
 The Legacy menu detector now reads **Sell Fish** and **Basic Bait** more
 reliably at different screen sizes and with a tight NPC menu search area.

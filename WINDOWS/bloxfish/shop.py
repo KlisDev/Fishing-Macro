@@ -693,10 +693,15 @@ def _menu_page_signature(engine) -> tuple | None:
     """
     try:
         buttons = _falling_menu_buttons(engine, strict=True)
-    except UnconfirmedLegacyRows:
+    except UnconfirmedLegacyRows as exc:
+        engine._menu_read_error = str(exc)
         return None  # The reader already logged the tentative row locations.
     except Exception as exc:
         DEBUG.event("menu", "observation unavailable", error=str(exc))
+        # Show controlled detector messages, never raw capture/backend details.
+        engine._menu_read_error = (str(exc) if isinstance(exc, ShopError) else
+                                   f"NPC menu image read failed ({type(exc).__name__}). "
+                                   "Check game visibility and the F8 log.")
         return None
     return tuple((int(round(x)), int(round(y))) for x, y in buttons)
 
@@ -767,6 +772,7 @@ def wait_for_menu_page(engine, page: str, timeout: float, *,
     stable_since: float | None = None
     stable_signature: tuple | None = None
     observed_counts: set[int] = set()
+    engine._menu_read_error = None
     longest_stable = 0.0
     while time.perf_counter() < deadline:
         if not engine._alive():
@@ -805,9 +811,12 @@ def wait_for_menu_page(engine, page: str, timeout: float, *,
     if callable(log):
         counts = "/".join("unavailable" if count < 0 else str(count)
                           for count in sorted(observed_counts)) or "none"
+        hint = "check that the NPC menu area includes every action row"
+        if expected not in observed_counts and engine._menu_read_error:
+            hint = engine._menu_read_error
         log(f"[shop] {page} page not confirmed: expected {expected} settled rows; "
             f"observed {counts}; longest stable {longest_stable:.2f}s / {settle:.2f}s "
-            "required - check that the NPC menu area includes every action row")
+            f"required - {hint}")
     return False
 
 
@@ -1113,6 +1122,15 @@ def _wait_dialogue_closed(engine, timeout: float, *, before_interact: bool = Fal
     return False
 
 
+def _observe_craft(engine) -> bool | None:
+    """A failed capture proves neither presence nor closure."""
+    try:
+        return craft_up(engine)
+    except Exception as exc:
+        DEBUG.event("craft", "observation unavailable", error=str(exc))
+        return None
+
+
 def _confirm_craft_purchase(engine, click, *, tries: int, wait: float) -> bool:
     """Send Craft only while its button is present, then prove it stays gone.
 
@@ -1120,19 +1138,14 @@ def _confirm_craft_purchase(engine, click, *, tries: int, wait: float) -> bool:
     or failed capture. Retry only if the real Craft button is still visible;
     never repeat that click over the returned NPC page.
     """
-    def observe():
-        try:
-            return craft_up(engine)
-        except Exception as exc:
-            DEBUG.event("craft", "observation unavailable", error=str(exc))
-            return None
-
     poll = max(.03, engine.cfg.shop.poll)
     for _ in range(max(1, tries)):
         if not engine._alive():
             return False
-        if observe() is not True:
+        if _observe_craft(engine) is not True:
             engine.log("[shop] Craft button not verified before confirmation; no click sent")
+            return False
+        if not engine._alive():
             return False
         _clear_menu_page_witness(engine)
         click()
@@ -1141,7 +1154,7 @@ def _confirm_craft_purchase(engine, click, *, tries: int, wait: float) -> bool:
         while time.perf_counter() < deadline:
             if not engine._alive():
                 return False
-            visible = observe()
+            visible = _observe_craft(engine)
             now = time.perf_counter()
             if visible is False:
                 if absent_since is None:
@@ -1296,16 +1309,27 @@ def buy(engine, amount: int, first_time: bool = False) -> bool:
     if not _click_menu_action_until(
             engine, "shop", "buy_bait", done=lambda: menu_items(engine) == 2,
             tries=4, wait=cfg.after_click + 0.6, next_page="bait"):
-        return fail("Buy Bait page never appeared")
+        return fail("Could not verify the Buy Bait page")
     if not _click_menu_action_until(
             engine, "bait", "basic_bait", done=lambda: craft_up(engine),
             tries=4, wait=cfg.after_click + 0.6):
         return fail("CRAFT window never opened")
 
-    for _ in range(n_plus):                  # quantity: +10 each
+    # The button can render before Craft starts accepting quantity changes.
+    # A single batch needs no increment and pays no quantity delay.
+    if n_plus:
+        engine._sleep(cfg.after_plus)
+    for index in range(1, n_plus + 1):
         if not engine._alive():
             return False
-        click(cfg.craft_plus, cfg.after_plus)
+        if _observe_craft(engine) is not True:
+            log(f"[shop] Could not verify Craft before '+' {index}/{n_plus}. "
+                "Stopping without confirming the purchase.")
+            engine.stop()
+            return False
+        if not engine._alive():
+            return False
+        click(cfg.craft_plus, cfg.after_plus, name=f"Craft + {index}/{n_plus}")
 
     # A verified Craft click followed by sustained closure is the available
     # screen-based purchase acknowledgment, not an inventory readback.
@@ -1330,7 +1354,7 @@ def buy(engine, amount: int, first_time: bool = False) -> bool:
     engine._sleep(cfg.after_nevermind)
     set_rod(engine, True)                    # rod back out; no forward movement
     enter_fishing_stance(engine)
-    log(f"[shop] done — {bought} bait bought")
+    log(f"[shop] Craft confirmed, requested {bought} bait")
     return True
 
 

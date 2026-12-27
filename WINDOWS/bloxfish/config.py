@@ -35,7 +35,7 @@ else:
 # afternoon is debugging a bug report from a build that already has the fix.
 # Patch iteration only. A confirmed, fully adapted Update 30/NPC release is
 # reserved for the next minor version.
-VERSION = "1.8.3.5"
+VERSION = "1.8.3.6"
 
 FISHERMAN_LAYOUTS = {"new": "New", "legacy": "Legacy"}
 
@@ -611,7 +611,8 @@ class Shop:
     # from a four-row root page while its top row is still falling away. Require
     # the complete target stack to remain unchanged this long before acting.
     menu_page_settle: float = 0.65
-    after_plus: float = 0.25
+    # Let Craft accept the first increment and each subsequent quantity change.
+    after_plus: float = 0.60
     after_shift: float = 0.35
     # Dismissing the dialogue with 'Nevermind' locks the character for ~1.5 s.
     # Walking during that window goes nowhere, which would leave us short of the

@@ -1,9 +1,13 @@
 # Fishing Macro
 
-**Version 1.8.3.5** fixes a Legacy menu detection problem that could stop
-bait restocking after the macro clicked Shop. It now reads **Sell Fish**
-and **Basic Bait** more reliably across screen sizes and calibration boxes.
-You can keep your existing calibration.
+**Version 1.8.3.6** gives Craft more time to register each **+** click when
+buying bait. The macro checks that Craft is still visible before each click.
+Buying 10 bait skips the extra wait. You can keep your existing calibration
+and saved custom cooldowns.
+
+If the macro stops before Craft, the console now gives more detail about
+unreadable Legacy choices and failed image captures. See the
+[restocking guide](../GUIDE.html#faq-purchase-amount).
 
 The bite detector filters out false signals from glowing accessories such
 as wings. The Legacy menu check also filters out the rod name and Mastery text.

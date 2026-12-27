@@ -1149,7 +1149,7 @@ class FishingEngine:
                 shop_mod.plus_clicks(amount, step) + 1)
             self.stats.purchases += 1
             self._note_response("a bait purchase")
-            self.log(f"[bait] topped up to {self.bait_count}")
+            self.log(f"[bait] estimated stock after restock: {self.bait_count}")
             return
 
         # Only credit bait we actually saw bought. Repeated failures mean the
