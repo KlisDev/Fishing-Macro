@@ -58,6 +58,77 @@ def wide_replay():
 
 
 class MenuReplayTests(unittest.TestCase):
+    def test_shop_only_area_blocks_interact_or_backward_probe_until_reset(self):
+        # Issue #75: the saved region framed only Shop. The actual root had
+        # four choices, yet each calibrated read returned zero rows.
+        for already_open in (False, True):
+            with self.subTest(already_open=already_open):
+                closed = np.zeros((1032, 1920, 3), dtype=np.uint8)
+                root = closed.copy()
+                root[443:795, 1248:1862] = capture("root_wide")
+                engine = make_engine(root if already_open else closed)
+                engine.cfg.select_layout("legacy")
+                cfg = engine.cfg.shop
+                cfg.menu_left, cfg.menu_top = .679, .462
+                cfg.menu_right, cfg.menu_bottom = .821, .531
+                before = engine.cfg.calibration_values()
+                engine.stop = mock.Mock()
+                engine._alive = lambda: not engine.stop.called
+                engine.mouse.click_at.side_effect = lambda *_: setattr(engine.screen, "image", root)
+                with clock_for(engine), mock.patch.object(shop, "wait_popup_clear", return_value=True), \
+                        mock.patch.object(shop, "set_rod"):
+                    self.assertFalse(shop.open_npc_dialogue(engine))
+                    self.assertEqual(shop._menu_page_signature(engine), ())
+                    self.assertEqual(engine.mouse.click_at.call_count, 0 if already_open else 1)
+                    engine.keyboard.tap.assert_not_called()
+                    engine.stop.assert_called_once_with()
+                    self.assertTrue(any("Reset selected" in c.args[0] for c in engine.log.call_args_list))
+                    self.assertEqual(before, engine.cfg.calibration_values())
+                    self.assertIsNone(getattr(engine, "_menu_page_witness", None))
+
+                    engine.stop.reset_mock()
+                    defaults = Config.layout_defaults("legacy").shop
+                    cfg.menu_left, cfg.menu_top = defaults.menu_left, defaults.menu_top
+                    cfg.menu_right, cfg.menu_bottom = defaults.menu_right, defaults.menu_bottom
+                    engine.mouse.click_at.reset_mock()
+                    engine.mouse.click_at.side_effect = lambda *_: setattr(engine.screen, "image", closed)
+                    self.assertTrue(shop.open_npc_dialogue(engine))
+                    self.assertTrue(shop.leave_dialogue(engine))
+                    engine.mouse.click_at.assert_called_once()
+                    x, y = engine.mouse.click_at.call_args.args
+                    self.assertLess(abs(x - 1437), 8)
+                    self.assertLess(abs(y - 689), 8)
+                    engine.keyboard.tap.assert_not_called()
+
+    def test_failed_secondary_capture_blocks_blind_legacy_approach(self):
+        engine = make_engine(np.zeros((1032, 1920, 3), dtype=np.uint8))
+        engine.cfg.select_layout("legacy")
+        engine.cfg.shop.menu_bottom = .53
+        engine.stop = mock.Mock()
+        grab = engine.screen.grab
+
+        def incomplete(rect):
+            image = grab(rect)
+            return image[:-1] if rect.height == 351 else image
+
+        engine.screen.grab = incomplete
+        with clock_for(engine), mock.patch.object(shop, "wait_popup_clear", return_value=True):
+            self.assertFalse(shop.open_npc_dialogue(engine))
+        engine.stop.assert_called_once_with()
+        engine.mouse.click_at.assert_not_called()
+        engine.keyboard.tap.assert_not_called()
+
+    def test_custom_legacy_area_still_allows_bounded_probes_without_dialogue(self):
+        engine = make_engine(np.zeros((1032, 1920, 3), dtype=np.uint8))
+        engine.cfg.select_layout("legacy")
+        engine.cfg.shop.menu_bottom = .71
+        engine.cfg.shop.dialog_timeout = .1
+        with clock_for(engine), mock.patch.object(shop, "wait_popup_clear", return_value=True), \
+                mock.patch.object(shop, "set_rod"):
+            self.assertFalse(shop.open_npc_dialogue(engine))
+        self.assertEqual(engine.mouse.click_at.call_count, 3)
+        self.assertEqual(engine.keyboard.tap.call_count, 2)
+
     def test_legacy_exit_and_later_sale_with_two_unrelated_hud_rows(self):
         engine = wide_replay()
         closed = with_rod_hud(capture("water"))

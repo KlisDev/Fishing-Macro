@@ -53,6 +53,7 @@ import time
 from collections.abc import Callable
 
 from .capture import Rect
+from .config import Config
 from .legacy_menu import IncompleteLegacyMenu, find_legacy_menu, legacy_column_clear
 from .routes import npc_route_enabled
 from .debug import DEBUG
@@ -820,6 +821,44 @@ def wait_for_menu_page(engine, page: str, timeout: float, *,
     return False
 
 
+def _legacy_approach_clear(engine) -> bool:
+    """Veto blind input when a custom crop misses a visible Legacy root.
+
+    A box around just Shop can read as zero rows. Check the standard area
+    before approaching, but never use this second view as a click target
+    or page witness. Only the calibrated detector can authorize a click.
+    """
+    if engine.cfg.ui_layout != "legacy":
+        return True
+    area = _menu_roi(engine)
+    s = Config.layout_defaults("legacy").shop
+    default = engine.window.sub(s.menu_left, s.menu_top, s.menu_right, s.menu_bottom)
+    if (area.left <= default.left and area.right >= default.right
+            and area.top <= default.top and area.bottom >= default.bottom):
+        return True
+    try:
+        image = engine.screen.grab(default)
+        if image.shape[:2] != (default.height, default.width):
+            raise ShopError("Incomplete Legacy menu capture")
+        menu = find_legacy_menu(image)
+    except Exception as exc:
+        DEBUG.event("menu", "Legacy approach check unavailable", error=str(exc))
+        engine.log("[shop] Could not check the Legacy menu before approaching. "
+                   "Keep Roblox visible and retry.")
+        engine.stop()
+        return False
+    if menu and menu.slots == (0, 1, 2, 3) and any(
+            not (area.left <= default.left + x < area.right
+                 and area.top <= default.top + y < area.bottom)
+            for x, y in menu.points):
+        engine.log("[shop] Legacy choices are outside the NPC menu search area. "
+                   "In Calibrate, select NPC menu search area, click Reset selected, "
+                   "then check all four buttons from Shop to Nevermind and save.")
+        engine.stop()
+        return False
+    return engine._alive()
+
+
 def open_npc_dialogue(engine) -> bool:
     """Get to the Fisherman and open his dialogue. Shared by buy and sell.
 
@@ -862,7 +901,7 @@ def open_npc_dialogue(engine) -> bool:
             "inside the NPC menu area and leave unrelated HUD text outside")
         return False
 
-    if not engine._alive():
+    if not engine._alive() or not _legacy_approach_clear(engine):
         return False
     set_rod(engine, False)
 
@@ -908,7 +947,7 @@ def open_npc_dialogue(engine) -> bool:
 
     engine._at_npc = False
     for probe in range(1, max(0, cfg.max_approach_attempts) + 1):
-        if not engine._alive():
+        if not engine._alive() or not _legacy_approach_clear(engine):
             return False
         log(f"[shop] no dialogue — S range probe {probe}/"
             f"{max(0, cfg.max_approach_attempts)}")

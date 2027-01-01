@@ -1,13 +1,17 @@
 # Fishing Macro
 
-**Version 1.8.3.6** gives Craft more time to register each **+** click when
-buying bait. The macro checks that Craft is still visible before each click.
-Buying 10 bait skips the extra wait. You can keep your existing calibration
-and saved custom cooldowns.
+**Version 1.8.3.7** adds a safety check for the Legacy Fisherman menu.
+If the macro detects all four choices but some fall outside your saved
+search area, it stops before another interaction or backward step.
 
-If the macro stops before Craft, the console now gives more detail about
-unreadable Legacy choices and failed image captures. See the
-[restocking guide](../GUIDE.html#faq-purchase-amount).
+In **Calibrate**, select **NPC menu search area** and click **Reset selected**.
+Use **Check menu on screenshot** with the main dialogue open. Save when all
+four choices from Shop to Nevermind are marked. Your other calibration
+settings stay intact. See the [menu guide](../GUIDE.html#faq-root-rows).
+
+When buying bait, the macro checks that Craft is visible before each **+**
+click. Buying 10 bait skips the quantity delay. Saved custom cooldowns still
+apply. See the [restocking guide](../GUIDE.html#faq-purchase-amount).
 
 The bite detector filters out false signals from glowing accessories such
 as wings. The Legacy menu check also filters out the rod name and Mastery text.

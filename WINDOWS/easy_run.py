@@ -1525,7 +1525,7 @@ class Calibrator(ctk.CTkToplevel):
                 image_key = "legacy/menu"
                 guide = {
                     "purpose": "Read the centered choices on the Fisherman's Legacy menu.",
-                    "do": "Open the main dialogue and include all four buttons. Leave a small margin around their outside edges.",
+                    "do": "Use one box around Shop, Fishing Index, Job Stats and Nevermind. Leave a small margin around all four buttons.",
                     "avoid": "Keep the speech panel, rod name and Mastery text outside the box. Empty middle slots on the bait page are normal.",
                     "check": "Check menu on screenshot should mark all four main choices, three in Shop or two on the bait page.",
                 }
@@ -1696,6 +1696,8 @@ class Calibrator(ctk.CTkToplevel):
             self.canvas.create_oval(x-6, y-6, x+6, y+6, outline=SUCCESS, width=3, tags="menu_check")
         if rows:
             self._set_interaction(f"{len(rows)} visible choices marked on this screenshot. The main Fisherman menu has four.", SUCCESS)
+        elif self.cfg.ui_layout == "legacy" and self.sel == "menu":
+            self._set_interaction("Re-shoot the main menu. Use Reset selected, then check all four rows from Shop to Nevermind.", WARNING)
         else:
             self._set_interaction("No complete menu detected. Re-shoot an open menu and include all its button edges.", WARNING)
 

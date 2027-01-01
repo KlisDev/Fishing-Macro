@@ -10,7 +10,16 @@ The detector, Update 30 NPC logic, safety watchdog, calibration workflow, and
 all four GUI pages are shared with the Windows build; Linux replaces only the
 window, focus, input, runtime-profile, and F8-overlay layers.
 
-## Shared core in 1.8.3.6
+## Shared core in 1.8.3.7
+
+**Version 1.8.3.7** adds a safety check for the Legacy Fisherman menu.
+If the macro detects all four choices but some fall outside your saved
+search area, it stops before another interaction or backward step.
+
+In **Calibrate**, select **NPC menu search area** and click **Reset selected**.
+Use **Check menu on screenshot** with the main dialogue open. Save when all
+four choices from Shop to Nevermind are marked. Your other calibration
+settings stay intact. See the [menu guide](../GUIDE.html#faq-root-rows).
 
 Craft now waits 0.60 seconds by default before the first **+** click
 and after each increment. The macro checks that Craft is still visible
